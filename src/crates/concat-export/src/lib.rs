@@ -2839,10 +2839,25 @@ fn passes_at(
     let Some(effects) = chains.get(&clip) else {
         return Vec::new();
     };
-    let at = timeline
-        .clip(clip)
-        .map_or(0.0, |engine_clip| engine_clip.fraction_at(time));
-    Catalogue::builtin().shader_passes_at(effects, at, reveal_maps.get(&clip).cloned())
+    let engine_clip = timeline.clip(clip);
+    let at = engine_clip.map_or(0.0, |c| c.fraction_at(time));
+    let reveal = reveal_maps.get(&clip).cloned();
+    let catalogue = Catalogue::builtin();
+    effects
+        .iter()
+        .filter(|applied| applied.enabled)
+        .filter_map(|applied| {
+            let mut pass = catalogue
+                .get(&applied.id)?
+                .pass(&applied.params_at(at), reveal.clone())?;
+            if let Some(mask_index) = applied.mask
+                && let Some(riding) = engine_clip.and_then(|c| c.masks.get(mask_index))
+            {
+                pass.mask = Some(concat_core::EffectMask::Shape(riding.at(at)));
+            }
+            Some(pass)
+        })
+        .collect()
 }
 
 /// Only the shader clock moves. Planning, source decoding, animated effect

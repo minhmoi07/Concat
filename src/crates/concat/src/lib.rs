@@ -1484,6 +1484,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
             state.frame_selected(fill);
         }));
     }
+    crate::studio::face_mosaic::wire(&app);
+    crate::studio::custom_effects::wire(&app);
     // The Speed tab's curve: each verb edits the clip as it is previewed,
     // and the panel's commit lands it.
     {

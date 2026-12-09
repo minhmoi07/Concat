@@ -31,6 +31,17 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::mask::StackedMask;
+
+/// Where a shader pass modifies the picture: only inside this mask, leaving
+/// pixels outside untouched. Held as an enum so future passes can also be
+/// scoped by a texture matte (such as an AI cutout for body effects).
+#[derive(Clone, Debug, PartialEq)]
+pub enum EffectMask {
+    /// One analytic shape mask evaluated in picture coordinates (`0..1`).
+    Shape(StackedMask),
+}
+
 /// One fragment pass over a layer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShaderPass {
@@ -66,6 +77,9 @@ pub struct ShaderPass {
     /// its own that every pass after it may read: empty for a package drawn
     /// in one pass, which is most of them. The last pass is `fs_main`.
     pub stages: Vec<Stage>,
+    /// Where this pass applies: inside this mask alone, leaving pixels outside
+    /// untouched. `None` runs over the whole picture.
+    pub mask: Option<EffectMask>,
 }
 
 impl ShaderPass {

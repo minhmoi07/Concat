@@ -19,6 +19,7 @@
 //! the preview's last rung, for when no device will draw.
 
 pub mod compositor;
+mod effect_mask;
 pub mod gpu;
 mod ladder;
 pub mod memory;

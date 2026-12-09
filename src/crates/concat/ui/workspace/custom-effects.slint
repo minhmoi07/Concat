@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Concat contributors
+
+/// Global bridge for importing and deleting custom user effect packages
+/// stored under `<config>/effects/`. Kept in its own file so upstream
+/// `editor.slint` and `locales/*.json` stay untouched during rebases.
+export global CustomEffects {
+    /// Opens a folder picker to import a single effect package (`effect.toml`)
+    /// or a pack folder containing multiple effect package subfolders.
+    callback import-packages();
+    /// Permanently deletes a user-imported effect package from `<config>/effects/`.
+    callback remove-package(id: string);
+}

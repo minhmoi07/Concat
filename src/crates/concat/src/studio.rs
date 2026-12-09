@@ -73,7 +73,9 @@ mod bin;
 mod chains;
 #[cfg(test)]
 mod copy_tests;
+pub mod custom_effects;
 mod edit;
+pub mod face_mosaic;
 mod gestures;
 mod inspector;
 mod keyboard;
@@ -1338,6 +1340,8 @@ pub struct Studio {
     pub picking: Option<ColourPick>,
     /// The mask analyses running, by media id, and how far each has got.
     cutout_jobs: HashMap<String, (bool, f32)>,
+    /// Auto Face Mosaic UI & background job state.
+    face_mosaic: face_mosaic::FaceMosaicState,
     /// The stabilization analyses running, by media id, and how far each
     /// has got. One at a time, like the masks.
     stabilize_jobs: HashMap<String, f32>,
@@ -1666,6 +1670,7 @@ fn shelves(
             description: description.into(),
             favourite: starred,
             art,
+            removable: package.folder.is_some(),
         });
     }
     (
@@ -3067,6 +3072,7 @@ impl Studio {
             painting: true,
             picking: None,
             cutout_jobs: HashMap::new(),
+            face_mosaic: face_mosaic::FaceMosaicState::default(),
             stabilize_jobs: HashMap::new(),
             voice_jobs: HashMap::new(),
             voice_cancel: None,

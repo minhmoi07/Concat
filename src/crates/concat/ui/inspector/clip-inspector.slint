@@ -14,6 +14,7 @@ import {
 import { Button, Progress } from "../primitives/modal.slint";
 import { SegmentedControl } from "../primitives/segmented-control.slint";
 import { MotionPicker, MotionTiles } from "motion-picker.slint";
+import { FaceMosaic, FaceMosaicSection } from "face-mosaic.slint";
 import { Select } from "../primitives/select.slint";
 import { SpeedGraph, SpeedRamp } from "speed-ramp.slint";
 import {
@@ -73,6 +74,9 @@ export struct CatalogueEntryData {
     /// package's shader. Empty while that is still being drawn, and for a
     /// sound.
     art: image,
+    /// True for user-installed custom packages under `<config>/effects/`,
+    /// allowing deletion directly from the card.
+    removable: bool,
 }
 
 /// What one effect library is currently showing.
@@ -2405,6 +2409,8 @@ export component VideoPanel inherits VerticalLayout {
             }
         }
     }
+
+    if root.selected.kind == ClipKind.video || root.selected.kind == ClipKind.image: FaceMosaicSection { }
 
     // What is cut off the source before it is fitted. Fractions of the
     // source's own edges, so a crop survives a change of output size.

@@ -34,6 +34,9 @@ pub struct AppliedFilter {
     pub enabled: bool,
     /// Each keyed knob's keys, in order of `at`.
     pub keys: BTreeMap<String, Vec<ParamKey>>,
+    /// Optional index into the clip's flattened `masks` list: when set, this
+    /// effect applies only inside that mask, leaving pixels outside untouched.
+    pub mask: Option<usize>,
 }
 
 impl AppliedFilter {
@@ -44,6 +47,7 @@ impl AppliedFilter {
             params: BTreeMap::new(),
             enabled: true,
             keys: BTreeMap::new(),
+            mask: None,
         }
     }
 

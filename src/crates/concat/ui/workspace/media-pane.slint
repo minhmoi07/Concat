@@ -8,6 +8,7 @@ import { HairlineSplitter } from "splitter.slint";
 import { PaneKind, PaneSwitcher } from "pane-switcher.slint";
 import { TextAlignment } from "../timeline/model.slint";
 import { CatalogueEntryData, Library } from "../inspector/clip-inspector.slint";
+import { CustomEffects } from "custom-effects.slint";
 import { SearchField } from "../inspector/controls.slint";
 import { TextPresetData } from "../inspector/style-picker.slint";
 export { TextPresetData }
@@ -926,6 +927,9 @@ component CatalogueCard inherits Rectangle {
 
     callback applied();
     callback auditioned();
+    /// True for user-imported custom packages that can be deleted from disk.
+    in property <bool> removable;
+    callback removed();
 
     /// An entry with no artwork is a compact card: the name sits inside the
     /// tile, there is no mark and no caption, and the tile is half as tall.
@@ -1052,6 +1056,34 @@ component CatalogueCard inherits Rectangle {
                         text: I18n.t("mediaPane.soon");
                         color: Theme.on-scrim;
                         font-size: Theme.fs-xs;
+                    }
+                }
+
+                if root.removable: Rectangle {
+                    x: parent.width - self.width - 4px;
+                    y: 4px;
+                    width: 20px;
+                    height: 20px;
+                    border-radius: Theme.r-xs;
+                    background: del.has-hover ? Theme.danger : Theme.scrim;
+                    visible: card.has-hover || del.has-hover;
+
+                    del := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.removed(); }
+                    }
+
+                    Icon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        glyph: Glyph.trash;
+                        size: 11px;
+                        tint: Theme.on-scrim;
+                    }
+
+                    Tip {
+                        text: "Delete custom effect";
+                        active: del.has-hover;
                     }
                 }
 
@@ -1247,9 +1279,11 @@ export component ShelfGrid inherits Rectangle {
             : "\{root.payload-kind}:\{entry.id}:\{entry.name}";
         auditions: root.auditions;
         auditioning: root.auditions && root.auditioning == entry.id;
+        removable: entry.removable;
 
         auditioned => { root.auditioned(entry.id); }
         applied => { root.applied(entry.id, entry.name); }
+        removed => { CustomEffects.remove-package(entry.id); }
     }
 }
 
@@ -1311,6 +1345,33 @@ export component ShelfSearch inherits HorizontalLayout {
 
     padding-bottom: 8px;
     spacing: 6px;
+
+    if root.reloads: Rectangle {
+        width: root.field-height;
+        height: root.field-height;
+        border-radius: Theme.r-sm;
+        background: import-touch.has-hover ? Theme.field-hover : Theme.field;
+        border-width: 1px;
+        border-color: Theme.line;
+
+        Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            glyph: Glyph.import;
+            size: 14px;
+            tint: import-touch.has-hover ? Theme.fg : Theme.fg-muted;
+        }
+
+        import-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { CustomEffects.import-packages(); }
+        }
+
+        Tip {
+            text: "Import custom effect folder or pack";
+            active: import-touch.has-hover;
+        }
+    }
 
     if root.reloads: Rectangle {
         width: root.field-height;
@@ -2557,6 +2618,8 @@ export component MediaPane inherits Rectangle {
                     ShelfSearch {
                         shelf: 3;
                         placeholder: I18n.t1("common.searchKind", I18n.t("mediaPane.transition"));
+                        reloads: true;
+                        reload => { root.reload-packages(); }
                     }
                     ShelfGrid {
                         entries: root.catalogue-transitions;

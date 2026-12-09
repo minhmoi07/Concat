@@ -55,6 +55,8 @@ pub struct Host {
     /// The restoration model, and the enhanced copies it writes.
     pub enhancers: Arc<concat_host::Enhancers>,
     pub reversers: Arc<concat_host::Reversers>,
+    /// On-demand YuNet face detection and tracking for Auto Face Mosaic.
+    pub face_mosaic: Arc<concat_host::FaceMosaicService>,
     /// The Concat API on a socket, while the Automation page has it on. Its
     /// own sessions, apart from the window's: a caller edits projects of
     /// its own, never the one on screen, which `open_projects` keeps it
@@ -80,6 +82,7 @@ impl Host {
             brushes: Arc::new(concat_host::Brushes::new(&dirs.data)),
             enhancers: Arc::new(concat_host::Enhancers::new(&dirs.data)),
             reversers: Arc::new(concat_host::Reversers::new()),
+            face_mosaic: Arc::new(concat_host::FaceMosaicService::new(&dirs.data)),
             dirs,
             playback: Playback::start(Arc::new(Events))?,
             monitor: match gpu {

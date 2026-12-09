@@ -992,6 +992,7 @@ impl Shader {
             lut,
             reveal_map,
             stages: self.stages.iter().map(|rule| rule.stage(values)).collect(),
+            mask: None,
         }
     }
 }

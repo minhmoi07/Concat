@@ -248,7 +248,23 @@ impl Ed<'_> {
         }
         if let Some(masks) = patch.masks.take() {
             let held: Vec<MaskId> = known(&item.masks).map(|m| m.id).collect();
-            patch.masks = Some(keep_ids(self, &held, masks, |m| &mut m.id)?);
+            let before: Vec<MaskId> = masks.iter().map(|m| m.id).collect();
+            let minted = keep_ids(self, &held, masks, |m| &mut m.id)?;
+            if let Some(effects) = &mut patch.effects {
+                let remapped: std::collections::BTreeMap<MaskId, MaskId> = before
+                    .into_iter()
+                    .zip(minted.iter().map(|m| m.id))
+                    .filter(|(old, new)| old != new)
+                    .collect();
+                if !remapped.is_empty() {
+                    for effect in effects.iter_mut() {
+                        if let Some(target) = effect.mask.and_then(|old| remapped.get(&old)) {
+                            effect.mask = Some(*target);
+                        }
+                    }
+                }
+            }
+            patch.masks = Some(minted);
         }
         if let Some(Some(cut)) = &mut patch.cut_in {
             cut.effect.id = match &item.cut_in {

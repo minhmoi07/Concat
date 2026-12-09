@@ -649,6 +649,7 @@ impl Package {
             params,
             enabled: link.enabled,
             keys,
+            mask: link.mask,
         }
     }
 
@@ -1315,6 +1316,7 @@ mod tests {
             params: params.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
             enabled: false,
             keys: BTreeMap::new(),
+            mask: None,
         };
         let mut green = link("concat.green-screen", &[("similarity", 40.0)]);
         assert!(catalogue.upgrade(&mut green));

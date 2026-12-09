@@ -487,12 +487,26 @@ fn values(effect: &Effect) -> std::collections::BTreeMap<String, f64> {
 }
 
 /// A chain as the renderer runs it: each effect this build can read, as a
-/// link to its package with its keys by share of the item.
+/// link to its package with its keys by share of the item and any mask
+/// index resolved against `masks(item)`.
 pub fn links(item: &Item, chain: &[Entry<Effect>]) -> Vec<AppliedFilter> {
+    let mask_ids: Vec<concat_doc::model::MaskId> = item
+        .masks
+        .iter()
+        .filter_map(Entry::known)
+        .filter(|mask| riding(item, mask).is_some())
+        .map(|mask| mask.id)
+        .collect();
     chain
         .iter()
         .filter_map(Entry::known)
-        .map(|effect| link_of(effect, |at| share_of(item, at)))
+        .map(|effect| {
+            let mut applied = link_of(effect, |at| share_of(item, at));
+            applied.mask = effect
+                .mask
+                .and_then(|id| mask_ids.iter().position(|known| *known == id));
+            applied
+        })
         .collect()
 }
 
@@ -522,6 +536,7 @@ pub fn link_of(effect: &Effect, share: impl Fn(Tick) -> f64) -> AppliedFilter {
                 (name.clone(), keys)
             })
             .collect(),
+        mask: None,
     }
 }
 

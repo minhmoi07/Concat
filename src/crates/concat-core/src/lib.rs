@@ -34,6 +34,6 @@ pub mod timeline;
 pub use frame::Frame;
 pub use halt::Halt;
 pub use retime::SpeedCurve;
-pub use shader::{Lut, RevealMap, ShaderPass, Stage, TransitionPass};
+pub use shader::{EffectMask, Lut, RevealMap, ShaderPass, Stage, TransitionPass};
 pub use time::{FrameRate, Rational, TimeRange};
 pub use timeline::{Blend, Clip, ClipId, Project, Timeline, Track, TrackId, TrackKind};

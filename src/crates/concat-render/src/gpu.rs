@@ -87,7 +87,7 @@ fn as_bytes(vertices: &[Vertex]) -> &[u8] {
 /// `a` is the shape's code, the invert, the feather band and the corner
 /// radius; `b` the centre and the half box; `c` the turn's cosine and sine
 /// and the picture's sides over its shorter one.
-const MASK_WGSL: &str = r#"
+pub(crate) const MASK_WGSL: &str = r#"
 fn mask_sign(value: f32) -> f32 {
     return select(select(0.0, -1.0, value < 0.0), 1.0, value > 0.0);
 }
@@ -2479,6 +2479,7 @@ impl WgpuCompositor {
             lut: None,
             reveal_map: None,
             stages: Vec::new(),
+            mask: None,
         };
         self.shader(&pass);
         if !self.shaders.contains_key(MASK_STACK_KEY) {
@@ -4046,9 +4047,15 @@ impl WgpuCompositor {
     ) -> usize {
         let mut current = source;
         let mut turns: [Option<usize>; 2] = [None, None];
+        let mut mask_scratch: Option<usize> = None;
         let mut drawn = 0;
         let mut spare: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
         for pass in passes {
+            if let Some(effect_mask) = &pass.mask
+                && crate::effect_mask::is_silent(effect_mask)
+            {
+                continue;
+            }
             // A pass the driver refused does not take a turn, so the next
             // one never draws into the texture it reads.
             let target = match turns[drawn % 2] {
@@ -4058,6 +4065,18 @@ impl WgpuCompositor {
                     turns[drawn % 2] = Some(target);
                     target
                 }
+            };
+            let pass_out = if pass.mask.is_some() {
+                match mask_scratch {
+                    Some(scratch) => scratch,
+                    None => {
+                        let scratch = self.claim(width, height);
+                        mask_scratch = Some(scratch);
+                        scratch
+                    }
+                }
+            } else {
+                target
             };
             self.shader(pass);
             let lut_id = self.lut_group(pass.lut.as_deref());
@@ -4069,67 +4088,96 @@ impl WgpuCompositor {
             if !pass.stages.is_empty() {
                 self.run_stages(
                     (width, height),
-                    (current, target),
+                    (current, pass_out),
                     pass,
                     [time, time - clip_start],
                     (lut_id, reveal_id),
                     &mut spare,
                 );
-                current = target;
-                drawn += 1;
-                continue;
-            }
-            let shader = &self.shaders[&pass.key];
-            let lut_group = &self.luts[&lut_id];
-            let reveal_group = &self.reveals[&reveal_id];
-            let frame_block: [f32; 6] = [
-                width as f32,
-                height as f32,
-                time,
-                pass.intensity,
-                time - clip_start,
-                0.0,
-            ];
-            let frame_bytes: Vec<u8> = frame_block.iter().flat_map(|v| v.to_le_bytes()).collect();
-            self.queue.write_buffer(&shader.frame, 0, &frame_bytes);
-            let mut params = pass.params.clone();
-            params.resize(shader.params.size() as usize, 0);
-            self.queue.write_buffer(&shader.params, 0, &params);
+            } else {
+                let shader = &self.shaders[&pass.key];
+                let lut_group = &self.luts[&lut_id];
+                let reveal_group = &self.reveals[&reveal_id];
+                let frame_block: [f32; 6] = [
+                    width as f32,
+                    height as f32,
+                    time,
+                    pass.intensity,
+                    time - clip_start,
+                    0.0,
+                ];
+                let frame_bytes: Vec<u8> =
+                    frame_block.iter().flat_map(|v| v.to_le_bytes()).collect();
+                self.queue.write_buffer(&shader.frame, 0, &frame_bytes);
+                let mut params = pass.params.clone();
+                params.resize(shader.params.size() as usize, 0);
+                self.queue.write_buffer(&shader.params, 0, &params);
 
-            let pool = &self.pool[&(width, height)];
-            let view = pool[target]
-                .texture
-                .create_view(&wgpu::TextureViewDescriptor::default());
-            let mut encoder = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("concat pass"),
-                });
-            {
-                let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("concat pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                render.set_pipeline(&shader.pipeline);
-                render.set_bind_group(0, &pool[current].bind_group, &[]);
-                render.set_bind_group(1, &shader.bind_group, &[]);
-                render.set_bind_group(2, lut_group, &[]);
-                render.set_bind_group(3, reveal_group, &[]);
-                render.draw(0..3, 0..1);
+                let pool = &self.pool[&(width, height)];
+                let view = pool[pass_out]
+                    .texture
+                    .create_view(&wgpu::TextureViewDescriptor::default());
+                let mut encoder =
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("concat pass"),
+                        });
+                {
+                    let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("concat pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    render.set_pipeline(&shader.pipeline);
+                    render.set_bind_group(0, &pool[current].bind_group, &[]);
+                    render.set_bind_group(1, &shader.bind_group, &[]);
+                    render.set_bind_group(2, lut_group, &[]);
+                    render.set_bind_group(3, reveal_group, &[]);
+                    render.draw(0..3, 0..1);
+                }
+                self.queue.submit([encoder.finish()]);
             }
-            self.queue.submit([encoder.finish()]);
+            if let Some(effect_mask) = &pass.mask {
+                let blend = crate::effect_mask::blend_pass(width, height, effect_mask);
+                let (from_view, to_view, target_view) = {
+                    let pool = &self.pool[&(width, height)];
+                    (
+                        pool[current]
+                            .texture
+                            .create_view(&wgpu::TextureViewDescriptor::default()),
+                        pool[pass_out]
+                            .texture
+                            .create_view(&wgpu::TextureViewDescriptor::default()),
+                        pool[target]
+                            .texture
+                            .create_view(&wgpu::TextureViewDescriptor::default()),
+                    )
+                };
+                if let Some(encoder) = self.encode_transition(
+                    width,
+                    height,
+                    time,
+                    &from_view,
+                    &to_view,
+                    &blend,
+                    &target_view,
+                ) {
+                    self.queue.submit([encoder.finish()]);
+                } else {
+                    continue;
+                }
+            }
             current = target;
             drawn += 1;
         }
