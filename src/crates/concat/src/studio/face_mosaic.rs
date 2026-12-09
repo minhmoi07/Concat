@@ -60,7 +60,7 @@ fn is_auto_face_mask(mask: &Mask) -> bool {
 }
 
 fn placeholder_effect_id(n: u64) -> EffectId {
-    format!("e{}", n.max(1))
+    format!("fx{}", n.max(1))
         .parse()
         .expect("valid placeholder effect id")
 }
