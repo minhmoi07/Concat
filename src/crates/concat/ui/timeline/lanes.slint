@@ -1922,8 +1922,11 @@ export component Lanes inherits Rectangle {
             moved => {
                 if (self.pressed) {
                     self.dragging = true;
+                    // Use the diamond's current parent-space centre (`self.x + self.size / 2`)
+                    // rather than the fixed `root.at(mark)`: `self.x` moves during drag, so
+                    // adding local `mouse-x - pressed-x` to `root.at(mark)` oscillated every move.
                     self.drag-to = Math.max(0,
-                        root.seconds-at(root.at(mark) + self.mouse-x - self.pressed-x));
+                        root.seconds-at(self.x + self.size / 2 + self.mouse-x - self.pressed-x));
                 }
             }
             pointer-event(event) => {

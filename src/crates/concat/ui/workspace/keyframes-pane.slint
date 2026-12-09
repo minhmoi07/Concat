@@ -148,7 +148,8 @@ component KeyDiamond inherits TouchArea {
     moved => {
         if (self.pressed) {
             self.dragging = true;
-            self.drag-to = Math.max(0, Math.min(1, root.at + (self.mouse-x - self.pressed-x) / root.scale));
+            self.drag-to = Math.max(0, Math.min(1,
+                (self.x + 8px + self.mouse-x - self.pressed-x) / root.scale));
         }
     }
     pointer-event(event) => {
@@ -197,8 +198,10 @@ component KeyHandle inherits TouchArea {
     moved => {
         if (self.pressed) {
             self.dragging = true;
-            self.drag-at = Math.max(0, Math.min(1, root.at + (self.mouse-x - self.pressed-x) / root.plot-w));
-            self.drag-value = Math.max(0, Math.min(1, root.value - (self.mouse-y - self.pressed-y) / root.plot-h));
+            self.drag-at = Math.max(0, Math.min(1,
+                (self.x + 7px + self.mouse-x - self.pressed-x) / root.plot-w));
+            self.drag-value = Math.max(0, Math.min(1,
+                1 - (self.y + 7px + self.mouse-y - self.pressed-y) / root.plot-h));
         }
     }
     pointer-event(event) => {
@@ -251,8 +254,8 @@ component EaseHandle inherits TouchArea {
     moved => {
         if (self.pressed) {
             self.dragging = true;
-            self.drag-x = root.px + (self.mouse-x - self.pressed-x) / root.plot-w;
-            self.drag-y = root.py - (self.mouse-y - self.pressed-y) / root.plot-h;
+            self.drag-x = (self.x + 6px + self.mouse-x - self.pressed-x) / root.plot-w;
+            self.drag-y = 1 - (self.y + 6px + self.mouse-y - self.pressed-y) / root.plot-h;
         }
     }
     pointer-event(event) => {
