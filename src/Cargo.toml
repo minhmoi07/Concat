@@ -1,0 +1,198 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.2.14"
+edition = "2024"
+rust-version = "1.95"
+license = "AGPL-3.0-or-later"
+
+[workspace.dependencies]
+concat-core = { path = "crates/concat-core" }
+concat-media = { path = "crates/concat-media" }
+concat-stretch = { path = "crates/concat-stretch" }
+concat-render = { path = "crates/concat-render" }
+concat-export = { path = "crates/concat-export" }
+concat-host = { path = "crates/concat-host" }
+concat-api = { path = "crates/concat-api" }
+concat-server = { path = "crates/concat-server" }
+concat-mcp = { path = "crates/concat-mcp" }
+concat-speech = { path = "crates/concat-speech" }
+concat-effects = { path = "crates/concat-effects" }
+concat-text = { path = "crates/concat-text" }
+concat-vision = { path = "crates/concat-vision" }
+concat-infer = { path = "crates/concat-infer" }
+concat-log = { path = "crates/concat-log" }
+concat-sched = { path = "crates/concat-sched" }
+concat-worker = { path = "crates/concat-worker" }
+concat-doc = { path = "crates/concat-doc" }
+concat-import = { path = "crates/concat-import" }
+concat = { path = "crates/concat" }
+
+# float_roundtrip: every number a save writes is read back as the same
+# number. Without it the parser is faster and a last digit off for about
+# one full-precision number in twelve, so a project's times moved by a
+# hair the first time it was reopened - enough, on a frame's edge, to land
+# a cut a frame over.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+clap = { version = "4", features = ["derive", "env"] }
+# JSON Schemas for the API's request types, behind concat-api's `schema`
+# feature: what concat-mcp hands an agent as each tool's input schema,
+# generated from the types so it cannot drift.
+schemars = "1"
+
+# The GPU compositor, behind concat-render's `gpu` feature. A heavy tree, which
+# is exactly why it is optional: engine-only work never pays for it. Pinned to
+# the major Slint 1.19 can share a device with, so the window's renderer and
+# the engine's compositor draw on one device and a preview frame never leaves
+# the GPU.
+wgpu = "30"
+pollster = "0.4"
+
+# ONNX Runtime, for the cutout models. The binaries come prebuilt for every
+# target the app ships on, with the platform's own accelerator behind them:
+# CoreML on macOS, DirectML on Windows, NNAPI on Android.
+#
+# ort's default features less the API version, which is not one for every
+# target: the ONNX Runtime an Intel Mac gets is older than the others, and
+# a feature cannot be taken away per target, only added. concat-vision's
+# manifest adds it, and says why.
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "tracing", "download-binaries", "tls-native", "copy-dylibs"] }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+# Cleverness is the enemy of a codebase you maintain alone.
+too_many_arguments = "allow"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+# The window's crate, split for the compiler. Its Slint code expands to
+# about 970,000 lines of Rust (81,000 functions, 86 MB), and as one unit
+# that is compiled on one core: most of a release build's time, and
+# growing with every screen. In units it is compiled on every core,
+# and thin LTO still inlines across them. The engine crates, where the
+# frame time is spent, stay one unit each. The app profile's fat LTO
+# merges the units back into one module before optimising.
+[profile.release.package.concat]
+codegen-units = 16
+
+# For trying a change in the window: `cargo dev` (an alias for
+# `cargo run --bin concat --profile quick`, see .cargo/config.toml).
+# A test build, not a shipping one: every crate at level 1, which is what
+# makes a full rebuild (a new toolchain, a fresh checkout, a bumped
+# dependency) take half the time it took at release's level 3, while
+# decoding stays in FFmpeg's own optimised code and compositing on the
+# GPU, so video still plays. No LTO, many codegen units, incremental: a
+# change in one crate is seconds. Build scripts and proc macros, Slint's
+# compiler among them, stay at 3 (build-override). Speed is judged on the
+# shipping build, `--profile app`, never on this one.
+[profile.quick]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16
+incremental = true
+
+# The window's own crate unoptimised. It is where every edit lands, and
+# most of it is the Slint compiler's output: one enormous module that the
+# front end takes fifty-odd seconds to check and that LLVM then took two
+# minutes over at level 3 - and, measured, the same two minutes at level
+# 1, since the time is a few huge generated functions and not the level.
+# At 0 that is ten seconds. With the profile's incremental honoured (see
+# .cargo/config.toml) a Rust edit rebuilds in twenty seconds and a .slint
+# edit in twenty-five, from three minutes twenty. The engine crates keep
+# the profile's level 1 and only rebuild when they change. What this crate does itself - publish the
+# lanes, run the panes, format a waveform - is light enough that nothing
+# on screen tells the difference; if something ever does, the shipping
+# build is `--profile app`.
+[profile.quick.package.concat]
+opt-level = 0
+codegen-units = 256
+
+# The shipping build of the editor window: `cargo build --profile app -p concat`.
+#
+# Every knob here is set for the fastest possible binary, and each one costs
+# build time. It is a separate profile rather than settings on `release`
+# because two of them are wrong for the rest of the workspace: `panic =
+# "abort"` breaks `cargo test --release`, and stripping symbols is only
+# harmless for a binary nobody profiles. Measured on the R&D tree it came
+# from, on an M5: clean build 3m18s, binary 22MB, of which about 1.7MB is
+# the fonts and effect previews the build script embeds.
+#
+# What is deliberately not done, so nobody goes looking for it twice:
+#
+#   - No `-C target-cpu=native`. It makes the binary local-only, and the
+#     research tree that used it says so in its own .cargo/config.toml.
+#   - No alternative allocator. It is a dependency for a win nobody has
+#     measured.
+#   - Skia's partial rendering is still off, and cannot be turned on from
+#     here: every dirty property redraws the whole window on every GPU
+#     surface. That is the shape of the UI's frame cost, and no flag in this
+#     file changes it.
+[profile.app]
+inherits = "release"
+# Fat LTO: re-optimise the whole dependency graph - slint, skia, winit and
+# the UI crate - as one unit, so calls across crate boundaries inline.
+# The Intel Mac release build overrides this with thin LTO, for time; see
+# "Thin LTO (Intel macOS)" in .github/workflows/build-app.yml.
+lto = "fat"
+# No unwind tables and no landing pads: every call site loses its unwind
+# edge, which frees the optimiser and shrinks the binary. This is a GUI
+# binary with no tests, and unwinding through the ObjC frames of the macOS
+# event loop was never well-defined anyway - winit only catches panics to
+# avoid exactly that. The one catch_unwind it links, the server Hub's
+# around each API call, does nothing here: a panicking call ends the window
+# as before, and is only an error response in the CLI's server.
+panic = "abort"
+# Symbols are worth nothing in a release binary that is not being profiled.
+# Build with `--profile release` instead before running Instruments or perf.
+strip = "symbols"
+
+# Decoding and compositing are unusably slow in an unoptimised build, even when
+# the rest of the engine is being debugged.
+[profile.dev.package."*"]
+opt-level = 2
+
+# No incremental caches for the everyday check-and-test builds; see
+# .cargo/config.toml for why it is said here and not there.
+[profile.dev]
+incremental = false
+
+[profile.test]
+incremental = false
+
+# Build scripts and proc macros optimised in every profile. The window's
+# build script runs the Slint compiler over the whole .slint tree on every
+# UI edit, and Cargo builds build-time code unoptimised by default, in
+# release too: the compiler then took most of a .slint rebuild's first
+# minute doing what it does in seconds at level 3. Paid once, when the
+# build tools are first compiled. `quick` and `app` inherit release's.
+[profile.dev.build-override]
+opt-level = 3
+
+[profile.release.build-override]
+opt-level = 3
+
+# Slint's Skia renderer, as published, with one change: text is pixel-snapped
+# on a low-density screen (see patches/README.md). The copy is 1.19.1 exactly;
+# bump it with Slint, re-applying the change.
+[patch.crates-io]
+i-slint-renderer-skia = { path = "patches/i-slint-renderer-skia" }
+# whisper.cpp's Rust build, as published, able to build ggml as shared
+# libraries with one CPU backend per x86_64 generation chosen at run time
+# (see patches/README.md, and GGML_BACKEND_DL in build-app.yml). 0.15.0
+# exactly; bump it with whisper-rs, re-applying the change.
+whisper-rs-sys = { path = "patches/whisper-rs-sys" }
+# wgpu's hardware layer, as published, with its Vulkan memory gates reading
+# the heap an allocation lands in: a buffer the CPU writes is no longer
+# refused over a spent BAR the allocator would go past, and the BAR no
+# longer loses the device (#746; see patches/README.md). 30.0.1 exactly;
+# bump it with wgpu, re-applying the change.
+wgpu-hal = { path = "patches/wgpu-hal" }

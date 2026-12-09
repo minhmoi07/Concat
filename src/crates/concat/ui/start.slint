@@ -1,0 +1,2715 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Jareer Abdullah
+
+import { I18n } from "i18n.slint";
+import { Theme } from "theme/theme.slint";
+import { CopyChip, Modal } from "primitives/modal.slint";
+import { FocusRing } from "primitives/focus-ring.slint";
+import { Glyph, Icon } from "icons.slint";
+import { ThinScrollbar } from "primitives/scrollbar.slint";
+import { Tip } from "primitives/tooltip.slint";
+import { Focus } from "util.slint";
+import { NumberField } from "primitives/number-field.slint";
+import { Select } from "primitives/select.slint";
+import { CanvasPicker } from "dialogs/canvas-picker.slint";
+import { SegmentedControl } from "primitives/segmented-control.slint";
+
+// The launch screen: the app's home, and the window's own ground under all
+// of it — no card around the whole thing, no shadow. A setup screen is not
+// a dialog floating over something; it *is* the window.
+//
+// Three things, in the order a person wants them, the way every modern
+// editor's start page has them:
+//
+// - create: New project, filled with the page's ink, the one verb on the
+//   page that starts something; Open project under it; and Import, where
+//   CapCut has drafts on this machine. The window takes a drop too - a
+//   project folder opens, media starts a new project with it;
+// - the projects: every one this machine has opened, as a grid of posters
+//   with their running time, edit time and frame, hover actions to show
+//   one in its folder or forget it, a missing folder shown as missing, and
+//   a search and a sort once there are more than a page of them;
+// - the links: the guides, the shortcuts, the repository, the Discord and
+//   how to report a problem, one line each, and what is new in this
+//   version on a card that opens the post about it.
+//
+// The settings are behind the title strip's gear, as they are in the
+// editor.
+//
+// The new project's form is a sheet over the window — `NewProjectDialog`,
+// held at the window root like every other sheet, since Slint has no
+// portal — rather than a page of its own. An editor should not drop you
+// straight into an untitled timeline: the frame rate, the frame shape and
+// where the folder goes are decisions the whole edit depends on, and
+// choosing them after material is cut is how you end up conforming
+// footage. But five rows of settings are a question to answer, not a place
+// to be, and a question is a sheet.
+//
+// Two shapes by the width the window is given, since a Slint layout has no
+// wrap:
+//
+// - wide, a desk's window from 680px up: a sidebar that stays put, with
+//   the verbs at its head and the news and the links at its foot, and the
+//   projects as a grid in a panel beside it that scrolls on its own;
+// - narrow, a phone held upright: stacked the way a phone's own apps are -
+//   New project across the width, the projects as a list of rows with the
+//   forget cross on every one, since there is no hover to reveal it with,
+//   and the news and the links at the foot. The sheet's labels sit over
+//   their values there, with its chip rows across the width.
+//
+// The look is the website's, which is the same product wearing the same
+// clothes: near-black steps for the surfaces, a hairline of light on the
+// top edge of anything raised, one accent used on almost nothing, and a
+// filled button whose fill is the ink rather than the accent. The accent
+// here is New project's fill and the one link in the sheet.
+//
+/// One option on one of the form's three ladders.
+///
+/// The word the chip carries, and — on the shape ladder — the proportions
+/// of the little box drawn beside it. A zero ratio is a chip with no box,
+/// which is every size and every rate.
+export struct ChipOption {
+    label: string,
+    /// Width over height: 1.78 for 16:9, 0.5625 upright, 0 for no box.
+    ratio: float,
+}
+
+/// One card in the projects grid.
+///
+/// The facts under the name arrive formatted. A coarse "4 days ago" is
+/// easier to produce where the clock is than in an expression language
+/// that has none.
+export struct RecentProjectData {
+    /// The folder, and the card's identity — what reopening and forgetting
+    /// name.
+    path: string,
+    name: string,
+    /// "1080 × 1920"
+    frame: string,
+    /// When it was last worked on: "2 hours ago", "yesterday".
+    when: string,
+    /// How long its timeline runs, "1:05"; empty until it has been read,
+    /// or when there is nothing on it.
+    length: string,
+    /// The frame's width over its height.
+    ratio: float,
+    /// Its folder is not there: a drive unplugged, the folder moved.
+    missing: bool,
+    /// A frame from the earliest clip on its timeline, once something has
+    /// produced one. Empty falls back to a quiet film mark rather than an
+    /// error: the launch screen is not the place to complain about footage.
+    poster: image,
+}
+
+/// The form, as one struct — the same shape the other sheets use, and for
+/// the same reason: it is one sheet's worth of state and a partial update
+/// is how a panel ends up showing half of two things.
+export struct StartData {
+    /// The sheet is up. Rust takes it down when the project it describes
+    /// opens, so a create that fails leaves the form and its notice where
+    /// they were.
+    composing: bool,
+    name: string,
+    location: string,
+    /// Index into `aspects`; the ratio behind it is Rust's.
+    aspect: int,
+    /// Index into `sizes`.
+    size: int,
+    /// Index into `rates`.
+    rate: int,
+    /// The rates as the dropdown lists them, "24 fps" and the rest, then
+    /// Custom: published with the rest of the sheet, so the words follow a
+    /// change of language.
+    rate-options: [string],
+    /// "1920 x 1080"
+    size-readout: string,
+    /// The frame and rate as numbers, for the custom fields: the typed
+    /// ones when Custom is picked, the preset's otherwise, so picking
+    /// Custom starts the fields from the frame that was showing.
+    custom-width: float,
+    custom-height: float,
+    custom-fps: float,
+    /// The chosen frame's width over its height, for the swatch beside the
+    /// readout that shows its shape: 1.78 for landscape HD, 0.56 upright.
+    frame-aspect: float,
+    /// "30/1 fps" — the exact fraction, because 29.97 is 30000/1001 and
+    /// never anything else.
+    rate-readout: string,
+    /// What shows where no picture covers the frame (#456).
+    canvas: color,
+    /// Creating. The button says so and everything is refused meanwhile.
+    busy: bool,
+    /// Non-empty puts up the notice above the button.
+    error: string,
+    /// Files dropped on the launch screen to start this project, which go
+    /// into it once it is made.
+    dropped: int,
+    /// The launch screen's project search, and its order: 0 the most
+    /// recent first, 1 by name.
+    query: string,
+    sort: int,
+}
+
+// ── the small parts ──────────────────────────────────────────────────────
+
+// The shape of a frame: a box of the frame's own proportions inside a
+// square of room, so 9:16 reads as upright at a glance and 4:3 as nearly
+// square, without anyone reading the digits. At 15px it rides inside a
+// chip; at 40px it stands beside the size readout.
+component FrameShape inherits Rectangle {
+    in property <float> ratio: 16 / 9;
+    in property <length> room: 40px;
+    in property <brush> tint: Theme.line-strong;
+    in property <brush> fill: Theme.launch-well;
+
+    property <float> shape: Math.max(0.2, Math.min(5.0, root.ratio));
+
+    width: root.room;
+    height: root.room;
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.shape >= 1 ? root.room : root.room * root.shape;
+        height: root.shape >= 1 ? root.room / root.shape : root.room;
+        border-radius: Theme.r-xs;
+        background: root.fill;
+        border-width: 1px;
+        border-color: root.tint;
+
+        animate width, height { duration: 160ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+    }
+}
+
+// A field's editable line: no box, no ground, just the text on the row it
+// is in. The rules between the rows are already saying where one value ends
+// and the next begins, so a border round each one is the same fact twice.
+component PlainInput inherits Rectangle {
+    in property <string> text;
+    in property <string> placeholder;
+    in property <length> size: Theme.fs-input;
+    in property <string> face: Theme.font;
+    in property <bool> enabled: true;
+
+    callback edited(text: string);
+    callback accepted();
+
+    /// Takes the caret, and selects what is there — so the default name
+    /// can be replaced by typing rather than by clearing it first. Called
+    /// by the sheet each time it opens: a field built once and shown many
+    /// times cannot do this from `init`.
+    public function take-focus() {
+        input.focus();
+        input.select-all();
+    }
+
+    height: Math.max(22px, root.size + 8px);
+
+    // The text being edited, held apart from `text`.
+    //
+    // A TextInput writes to whatever it is bound to, and an assignment in
+    // Slint replaces the binding — so binding straight to the published
+    // value works for one keystroke and then goes deaf. Seeded instead, and
+    // never while the field has focus, so a republish mid-word cannot yank
+    // the caret. Same as `Field` in primitives/modal.slint, same reason.
+    property <string> draft;
+    function seed() { root.draft = root.text; }
+    init => { root.seed(); }
+    changed text => {
+        if (!input.has-focus) {
+            root.seed();
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+
+    input := TextInput {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        // A TextInput fills its Rectangle parent by default, so without
+        // this the centring above subtracts the parent's own height from
+        // itself and resolves to zero, leaving the text against the top
+        // edge. Same fix, and the same reason, as Field in modal.slint.
+        height: self.preferred-height;
+        text <=> root.draft;
+        color: Theme.fg;
+        font-family: root.face;
+        font-size: root.size;
+        single-line: true;
+        read-only: !root.enabled;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.on-accent;
+
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
+    }
+
+    if root.draft == "": Text {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        text: root.placeholder;
+        color: Theme.fg-dim;
+        font-family: root.face;
+        font-size: root.size;
+        overflow: elide;
+    }
+}
+
+// The one accent-coloured word in the sheet. A link and not a button: it
+// opens a picker for the field beside it rather than doing anything to the
+// project, and a filled button here would out-shout Create.
+component LinkButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+
+    callback clicked();
+
+    width: text.preferred-width;
+    height: 20px;
+    opacity: root.enabled ? (touch.has-hover ? 0.7 : 1.0) : 0.4;
+
+    animate opacity { duration: 100ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+
+    text := Text {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        text: root.label;
+        color: Theme.accent;
+        font-size: Theme.fs-lg;
+        font-weight: Theme.weight-title;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One chip on a ladder: a pill that is either the answer or one of the
+// others. Selected is a lit surface and a brighter edge, never a fill of
+// the accent — the accent on this screen belongs to the new-project card
+// and the link, and four lime pills in a row would leave nothing for the
+// button to say.
+component Chip inherits Rectangle {
+    in property <string> label;
+    /// Non-zero draws the shape of that ratio before the word.
+    in property <float> ratio;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    /// Fill the width the row gives it, rather than its own.
+    in property <bool> block;
+    /// The keyboard is on this row and this is the chip it is on.
+    in property <bool> ring;
+
+    callback clicked();
+
+    property <bool> lit: touch.has-hover && root.enabled;
+    property <length> box: root.ratio > 0 ? 15px : 0px;
+    property <length> gap: root.ratio > 0 ? 7px : 0px;
+
+    height: 32px;
+    horizontal-stretch: root.block ? 1 : 0;
+    // From the label's *preferred* width, never its actual one: the layout
+    // below sizes the label from this chip's width, so reading back the
+    // result is a loop. Same as Button in primitives/modal.slint.
+    min-width: caption.preferred-width + root.box + root.gap + 26px;
+    border-radius: self.height / 2;
+    background: root.selected ? Theme.launch-field
+        : root.lit ? Theme.launch-raised
+        : Colors.transparent;
+    border-width: 1px;
+    border-color: root.selected || root.lit ? Theme.line-strong : Theme.line;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    animate background, border-color { duration: 140ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: root.gap;
+
+        if root.ratio > 0: VerticalLayout {
+            alignment: center;
+            FrameShape {
+                room: root.box;
+                ratio: root.ratio;
+                fill: Colors.transparent;
+                tint: root.selected ? Theme.fg-muted : Theme.fg-dim;
+            }
+        }
+
+        // The weight does not move with the selection: it is this chip's
+        // own preferred width, and a row whose chips resize as you step
+        // along it is a row that shudders.
+        caption := Text {
+            text: root.label;
+            color: root.selected || root.lit ? Theme.fg : Theme.fg-muted;
+            font-size: Theme.fs-lg;
+            font-weight: Theme.weight-title;
+            vertical-alignment: center;
+
+            animate color { duration: 140ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    FocusRing {
+        active: root.ring;
+        radius: root.height / 2;
+    }
+}
+
+// A ladder of chips, and the arrow keys that walk it.
+//
+// The focus ring goes round the current chip rather than round the row: a
+// stadium two hundred pixels wide says the row has the keyboard but not
+// which answer it is on.
+component ChipRow inherits Rectangle {
+    in property <[ChipOption]> options;
+    /// A last chip after the options, at index `options.length`: Custom,
+    /// on the rows that can be typed. Named here rather than carried in
+    /// `options` so its word is translated where it is drawn.
+    in property <string> extra;
+    in property <int> current;
+    in property <bool> enabled: true;
+    /// The chips share the width rather than take their own: the phone
+    /// shape, where a ladder has to fit across a thumb's screen.
+    in property <bool> block;
+    /// Chips a row, for a ladder too long for one - the rates, twelve
+    /// with Custom. Zero is one row of chips at their own widths; a count
+    /// lays them in rows of equal cells, so the ladder reads as a keypad
+    /// rather than as a line that runs off the sheet.
+    in property <int> per-row: 0;
+
+    callback changed(index: int);
+
+    property <bool> ring;
+    property <int> count: root.options.length + (root.extra != "" ? 1 : 0);
+    property <length> gap: 8px;
+    property <length> chip-h: 32px;
+    property <int> rows: root.per-row > 0 ? Math.ceil(root.count / root.per-row) : 1;
+    property <length> cell-w: root.per-row > 0
+        ? (root.width - (root.per-row - 1) * root.gap) / root.per-row
+        : 0px;
+
+    height: root.rows * root.chip-h + (root.rows - 1) * root.gap;
+
+    function select(index: int) {
+        if (index >= 0 && index < root.count) {
+            root.changed(index);
+        }
+    }
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        // :focus-visible — keyboard focus only, as in SegmentedControl.
+        focus-gained(reason) => {
+            root.ring = reason == FocusReason.tab-navigation;
+        }
+        focus-lost(reason) => {
+            root.ring = false;
+        }
+        key-pressed(event) => {
+            if (event.text == Key.RightArrow || event.text == Key.DownArrow) {
+                root.select(Math.mod(root.current + 1, root.count));
+                return EventResult.accept;
+            }
+            if (event.text == Key.LeftArrow || event.text == Key.UpArrow) {
+                root.select(Math.mod(root.current - 1 + root.count, root.count));
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+
+    if root.per-row == 0: HorizontalLayout {
+        alignment: root.block ? LayoutAlignment.stretch : LayoutAlignment.start;
+        spacing: root.gap;
+
+        for option[index] in root.options: Chip {
+            label: option.label;
+            ratio: option.ratio;
+            selected: index == root.current;
+            enabled: root.enabled;
+            block: root.block;
+            ring: root.ring && index == root.current;
+            clicked => {
+                fs.focus();
+                root.select(index);
+            }
+        }
+
+        if root.extra != "": Chip {
+            label: root.extra;
+            selected: root.current == root.options.length;
+            enabled: root.enabled;
+            block: root.block;
+            ring: root.ring && root.current == root.options.length;
+            clicked => {
+                fs.focus();
+                root.select(root.options.length);
+            }
+        }
+    }
+
+    // The rows: placed by arithmetic, the way the grids are, since a Slint
+    // layout has no wrap. Every cell the same width, the last row shorter.
+    if root.per-row > 0: Rectangle {
+        for option[index] in root.options: Chip {
+            x: Math.mod(index, root.per-row) * (root.cell-w + root.gap);
+            y: Math.floor(index / root.per-row) * (root.chip-h + root.gap);
+            width: root.cell-w;
+            label: option.label;
+            ratio: option.ratio;
+            selected: index == root.current;
+            enabled: root.enabled;
+            ring: root.ring && index == root.current;
+            clicked => {
+                fs.focus();
+                root.select(index);
+            }
+        }
+
+        if root.extra != "": Chip {
+            x: Math.mod(root.options.length, root.per-row) * (root.cell-w + root.gap);
+            y: Math.floor(root.options.length / root.per-row) * (root.chip-h + root.gap);
+            width: root.cell-w;
+            label: root.extra;
+            selected: root.current == root.options.length;
+            enabled: root.enabled;
+            ring: root.ring && root.current == root.options.length;
+            clicked => {
+                fs.focus();
+                root.select(root.options.length);
+            }
+        }
+    }
+}
+
+// A labelled row of the form, with a hairline under it. Beside the value
+// where there is room, above it where there is not.
+//
+// The label is the website's eyebrow: small, letter-spaced, quiet. It is
+// handed here already in capitals, because the casing is Rust's — see
+// `I18n.upper`.
+component FormRow inherits Rectangle {
+    in property <string> label;
+    /// The last row carries no rule: there is nothing under it to divide
+    /// from.
+    in property <bool> last;
+    /// The label over the value rather than beside it: the narrow shape.
+    in property <bool> stacked;
+
+    /// The label column. Wide enough for the longest of them at 10px with
+    /// its tracking, which is what keeps every value on one x.
+    property <length> label-w: 84px;
+    property <length> body-x: root.stacked ? 0px : root.label-w + 20px;
+    property <length> body-y: root.stacked ? 30px : 18px;
+
+    height: root.body-y + body.preferred-height + 18px;
+
+    Text {
+        x: 0;
+        // Against the first line of the body rather than the top of the
+        // row: a ten-pixel label hung from the same y as a thirty-pixel
+        // chip reads as a footnote to the row above it.
+        y: root.stacked ? 14px : root.body-y + 9px;
+        width: root.stacked ? root.width : root.label-w;
+        text: root.label;
+        color: Theme.fg-dim;
+        font-family: Theme.font-technical;
+        font-size: Theme.fs-xs;
+        letter-spacing: 0.9px;
+    }
+
+    body := VerticalLayout {
+        x: root.body-x;
+        y: root.body-y;
+        width: root.width - root.body-x;
+        height: self.preferred-height;
+        spacing: 10px;
+
+        @children
+    }
+
+    if !root.last: Rectangle {
+        x: 0;
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
+// The pill the sheet is built around, and its quieter sibling.
+//
+// Primary is the ink itself — near-white on the dark palette, near-black on
+// the light one — and not the accent. It is the site's rule: one accent,
+// spent on a mark and a word, never on a fill this size. Hover goes one
+// step further from the ground rather than towards it, which is what
+// `fg-hot` is for.
+component PillButton inherits Rectangle {
+    in property <string> label;
+    in property <Glyph> glyph;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    in property <bool> block;
+
+    callback clicked();
+
+    property <bool> lit: touch.has-hover && root.enabled;
+    property <length> mark: root.glyph == Glyph.none ? 0px : 15px;
+    property <length> gap: root.glyph == Glyph.none ? 0px : 8px;
+    property <brush> ink: root.primary ? Theme.launch-page
+        : root.lit ? Theme.fg
+        : Theme.fg-muted;
+
+    height: 40px;
+    horizontal-stretch: root.block ? 1 : 0;
+    min-width: root.block ? 0px
+        : caption.preferred-width + root.mark + root.gap + 44px;
+    border-radius: self.height / 2;
+    background: root.primary ? (root.lit ? Theme.fg-hot : Theme.fg)
+        : root.lit ? Theme.launch-field
+        : Theme.launch-raised;
+    border-width: root.primary ? 0px : 1px;
+    border-color: root.lit ? Theme.line-strong : Theme.line;
+    opacity: root.enabled ? 1.0 : 0.4;
+
+    animate background, border-color { duration: 140ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: root.gap;
+
+        if root.glyph != Glyph.none: VerticalLayout {
+            alignment: center;
+            Icon {
+                glyph: root.glyph;
+                size: 15px;
+                tint: root.ink;
+            }
+        }
+
+        caption := Text {
+            text: root.label;
+            color: root.ink;
+            font-size: Theme.fs-xl;
+            font-weight: Theme.weight-title;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A round icon button: Open and Settings on the heading's row, for the
+// narrow page that has no create row wide enough to put Open in.
+component BarAction inherits Rectangle {
+    in property <Glyph> glyph;
+    in property <string> label;
+    in property <bool> enabled: true;
+
+    callback clicked();
+
+    property <bool> lit: touch.has-hover && root.enabled;
+
+    width: 36px;
+    height: 36px;
+    border-radius: self.width / 2;
+    background: root.lit ? Theme.launch-field : Theme.launch-raised;
+    border-width: 1px;
+    border-color: root.lit ? Theme.line-strong : Theme.line;
+    opacity: root.enabled ? 1.0 : 0.4;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    animate background, border-color { duration: 140ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        glyph: root.glyph;
+        size: 16px;
+        tint: root.lit ? Theme.fg : Theme.fg-muted;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Tip {
+        text: root.label;
+        active: touch.has-hover;
+    }
+}
+
+// ── the home page ────────────────────────────────────────────────────────
+
+// Anything on the page that does something when pressed: a pointer's
+// hover and press, Enter or Space once Tab has put the ring on it, and the
+// ring. The look is the caller's, read from `lit`, `down` and `ring`; the
+// content is its children, drawn inside the touch area, so a button inside
+// one - a card's Remove - still takes its own press, and the pointer on that
+// button is still on the card: `lit` holds, and nothing shown on hover goes
+// as the pointer reaches it (#748).
+component Pressable inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <length> radius: Theme.r-lg;
+    /// What a screen reader calls it.
+    in property <string> label;
+    out property <bool> lit: touch.has-hover && root.enabled;
+    out property <bool> down: touch.pressed && root.enabled;
+    /// The keyboard is on it: Tab brought it here, not a click.
+    out property <bool> ring;
+
+    callback clicked();
+    /// Delete or Backspace with the ring on it.
+    callback deleted();
+
+    border-radius: root.radius;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    // Under the touch area, so a press lands on the touch area and the
+    // keys on this; a click does not take the focus, so no ring follows
+    // the mouse about.
+    FocusScope {
+        enabled: root.enabled;
+        focus-gained(reason) => {
+            root.ring = reason == FocusReason.tab-navigation;
+        }
+        focus-lost(reason) => {
+            root.ring = false;
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == "\n" || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            if (event.text == Key.Delete || event.text == Key.Backspace) {
+                root.deleted();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+
+        @children
+    }
+
+    FocusRing {
+        active: root.ring;
+        radius: root.radius;
+    }
+}
+
+// One of the create row's verbs: a mark in a round well, a title and the
+// line under it. The primary one is filled with the accent - the one verb
+// on the page that starts something wears the colour the person chose -
+// and the other sits on the page's own card surface.
+component CreateTile inherits Pressable {
+    in property <Glyph> glyph;
+    in property <string> title;
+    in property <string> note;
+    in property <bool> primary;
+
+    // The main action is the light card - the page's ink turned into a
+    // surface, the way the website's one light pill is - and the rest are
+    // flat cards, no outline, lifting a step under the pointer.
+    property <color> ink: root.primary ? Theme.launch-page : Theme.fg;
+
+    label: root.title;
+    radius: 22px;
+    background: root.primary
+        ? (root.down ? Theme.fg.with-alpha(0.82) : root.lit ? Theme.fg.with-alpha(0.9) : Theme.fg)
+        : (root.lit ? Theme.launch-raised : Theme.launch-panel);
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    animate background { duration: 120ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 18px;
+        spacing: 14px;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 42px;
+                height: 42px;
+                border-radius: self.width / 2;
+                background: root.primary ? root.ink.with-alpha(0.1) : Theme.launch-field;
+
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    glyph: root.glyph;
+                    size: 19px;
+                    weight: root.primary ? 2.3 : 1.9;
+                    tint: root.ink;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 3px;
+
+            Text {
+                text: root.title;
+                color: root.ink;
+                font-size: 16px;
+                font-weight: Theme.weight-title;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.note;
+                color: root.primary ? root.ink.with-alpha(0.72) : Theme.fg-dim;
+                font-size: Theme.fs;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// A project's frame, at the end of the line under its name: the shape,
+// drawn, and the numbers beside it.
+component FrameFact inherits HorizontalLayout {
+    in property <string> frame;
+    in property <float> ratio;
+
+    horizontal-stretch: 0;
+    spacing: 5px;
+
+    VerticalLayout {
+        alignment: center;
+        FrameShape {
+            room: 10px;
+            ratio: root.ratio;
+            fill: Colors.transparent;
+            tint: Theme.fg-dim;
+        }
+    }
+
+    Text {
+        text: root.frame;
+        color: Theme.fg-dim;
+        font-family: Theme.font-technical;
+        font-size: Theme.fs-sm;
+        vertical-alignment: center;
+    }
+}
+
+// A small round button over a poster: Show in folder, Remove from list.
+// Dark glass under a white mark whatever the theme, because what is under
+// it is a picture, not the page.
+component PosterAction inherits Rectangle {
+    in property <Glyph> glyph;
+    in property <string> label;
+
+    callback clicked();
+
+    width: 28px;
+    height: 28px;
+    border-radius: self.width / 2;
+    background: touch.has-hover ? Theme.on-scrim.with-alpha(0.24) : Theme.scrim;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    animate background { duration: 100ms; }
+
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        glyph: root.glyph;
+        size: 13px;
+        weight: 2.2;
+        tint: Theme.on-scrim;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Tip {
+        text: root.label;
+        active: touch.has-hover;
+    }
+}
+
+// One project: its poster, inset in the card like a print on a mount, its
+// running time over the poster's corner, and under it its name, when it
+// was last worked on, and its frame - drawn as a shape beside the numbers,
+// since the poster is cut to the card's shape and cannot say upright from
+// wide. Flat on the panel until the pointer is on it. Show in folder and Remove come up over the poster on hover - or
+// stay there, where there is no hover. A project whose folder has gone
+// keeps its card, greyed, saying so, with Remove always up.
+component PosterCard inherits Pressable {
+    in property <RecentProjectData> project;
+    /// No pointer to hover with, so the actions stay out.
+    in property <bool> touchy;
+    /// Show in folder: a desk's, which has a file manager to show it in.
+    in property <bool> can-reveal;
+
+    callback opened();
+    callback forgotten();
+    callback revealed();
+
+    property <length> inset: 8px;
+    // The buttons sit inside the card's own touch area, so `lit` holds
+    // while the pointer is on one. Their own hover must not be counted in
+    // here: it reached this through a change handler, which runs after the
+    // `if` below is re-evaluated, so the buttons were destroyed before it
+    // could keep them, came back under the pointer, and went again (#748).
+    property <bool> actions: root.touchy || root.lit || root.ring || root.project.missing;
+
+    label: root.project.name;
+    clicked => { root.opened(); }
+    deleted => { root.forgotten(); }
+    radius: 22px;
+    background: root.lit ? Theme.launch-raised : Theme.launch-raised.with-alpha(0);
+
+    animate background { duration: 120ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+
+    poster := Rectangle {
+        x: root.inset;
+        y: root.inset;
+        width: root.width - 2 * root.inset;
+        // The frame is always this shape, poster or not, so a poster that
+        // arrives late moves nothing on the page.
+        height: self.width * 9 / 16;
+        border-radius: 15px;
+        background: Theme.launch-well;
+        clip: true;
+
+        if root.project.poster.width > 0 && !root.project.missing: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.project.poster;
+            image-fit: cover;
+        }
+
+        if root.project.poster.width == 0 && !root.project.missing: Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            glyph: Glyph.film;
+            size: 20px;
+            weight: 1.5;
+            tint: Theme.fg-dim;
+        }
+
+        if root.project.missing: VerticalLayout {
+            alignment: center;
+            spacing: 8px;
+
+            HorizontalLayout {
+                alignment: center;
+                Icon {
+                    glyph: Glyph.folder;
+                    size: 20px;
+                    weight: 1.5;
+                    tint: Theme.fg-dim;
+                }
+            }
+
+            Text {
+                text: I18n.t("start.folderNotFound");
+                color: Theme.fg-muted;
+                font-size: Theme.fs;
+                horizontal-alignment: center;
+            }
+        }
+
+        // The running time, where every video site puts it.
+        if root.project.length != "": Rectangle {
+            x: parent.width - self.width - 8px;
+            y: parent.height - self.height - 8px;
+            width: length-text.preferred-width + 12px;
+            height: 20px;
+            border-radius: Theme.r-sm;
+            background: Theme.scrim;
+
+            length-text := Text {
+                text: root.project.length;
+                color: Theme.on-scrim;
+                font-family: Theme.font-technical;
+                font-size: Theme.fs-sm;
+                font-weight: Theme.weight-title;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
+        }
+
+        if root.actions: HorizontalLayout {
+            x: parent.width - self.preferred-width - 8px;
+            y: 8px;
+            height: 28px;
+            width: self.preferred-width;
+            spacing: 6px;
+
+            if root.can-reveal && !root.project.missing: PosterAction {
+                glyph: Glyph.folder;
+                label: I18n.t("start.showInFolder");
+                clicked => { root.revealed(); }
+            }
+
+            PosterAction {
+                glyph: Glyph.close;
+                label: I18n.t("start.removeFromList");
+                clicked => { root.forgotten(); }
+            }
+        }
+    }
+
+    VerticalLayout {
+        x: root.inset + 6px;
+        y: poster.y + poster.height + 10px;
+        width: root.width - 2 * root.inset - 12px;
+        height: self.preferred-height;
+        spacing: 3px;
+
+        Text {
+            text: root.project.name;
+            color: root.project.missing ? Theme.fg-muted : Theme.fg;
+            font-size: Theme.fs-xl;
+            font-weight: Theme.weight-title;
+            overflow: elide;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            // Where it was, for one that has gone: the one thing worth
+            // knowing about a folder that is not there.
+            Text {
+                horizontal-stretch: 1;
+                text: root.project.missing ? root.project.path : root.project.when;
+                color: Theme.fg-dim;
+                font-size: Theme.fs-sm;
+                overflow: elide;
+            }
+
+            if !root.project.missing: FrameFact {
+                frame: root.project.frame;
+                ratio: root.project.ratio;
+            }
+        }
+    }
+}
+
+// The projects as a grid of posters.
+//
+// `grid-cols-[repeat(auto-fill,minmax(220px,1fr))]`, arithmetic instead of
+// a layout: Slint has no auto-fill grid, and a GridLayout wants its cells
+// named at compile time, which a model cannot do. Same as the bin's grid in
+// workspace/media-pane.slint.
+component ProjectsGrid inherits Rectangle {
+    in property <[RecentProjectData]> recents;
+    in property <bool> enabled: true;
+    in property <bool> touchy;
+    in property <bool> can-reveal;
+
+    callback opened(path: string);
+    callback forgotten(path: string);
+    callback revealed(path: string);
+
+    property <length> gap: 12px;
+    property <length> min-card: 220px;
+    /// A card is flat until the pointer is on it, so what the eye lines up
+    /// is its poster, not its edge: the cards reach past the grid's own
+    /// width by their inset, and the posters end where the page's margins
+    /// do.
+    property <length> bleed: 8px;
+    property <length> span: root.width + 2 * root.bleed;
+    property <int> cols: Math.max(1,
+        Math.floor((root.span + root.gap) / (root.min-card + root.gap)));
+    property <length> card-w: (root.span - (root.cols - 1) * root.gap) / root.cols;
+    /// The inset poster, and the name and the line under it.
+    property <length> card-h: (root.card-w - 16px) * 9 / 16 + 64px;
+    property <int> rows: Math.ceil(root.recents.length / root.cols);
+
+    height: Math.max(0px, root.rows * (root.card-h + root.gap) - root.gap);
+
+    for project[index] in root.recents: PosterCard {
+        x: Math.mod(index, root.cols) * (root.card-w + root.gap) - root.bleed;
+        y: Math.floor(index / root.cols) * (root.card-h + root.gap);
+        width: root.card-w;
+        height: root.card-h;
+        project: project;
+        enabled: root.enabled;
+        touchy: root.touchy;
+        can-reveal: root.can-reveal;
+        opened => { root.opened(project.path); }
+        forgotten => { root.forgotten(project.path); }
+        revealed => { root.revealed(project.path); }
+    }
+}
+
+// One project as a row of a list: the narrow page's shape, where a grid of
+// posters a thumb wide is a column of stamps. The poster small at the
+// start, the name and what it is beside it, Remove at the end.
+component ProjectRow inherits Pressable {
+    in property <RecentProjectData> project;
+
+    callback opened();
+    callback forgotten();
+
+    label: root.project.name;
+    radius: Theme.r;
+    clicked => { root.opened(); }
+    deleted => { root.forgotten(); }
+    height: 68px;
+    background: root.lit || root.down ? Theme.launch-raised : Colors.transparent;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 2px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 12px;
+
+        Rectangle {
+            width: 92px;
+            border-radius: Theme.r-sm;
+            background: Theme.launch-well;
+            clip: true;
+
+            if root.project.poster.width > 0 && !root.project.missing: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.project.poster;
+                image-fit: cover;
+            }
+
+            if root.project.poster.width == 0 || root.project.missing: Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                glyph: root.project.missing ? Glyph.folder : Glyph.film;
+                size: 16px;
+                weight: 1.5;
+                tint: Theme.fg-dim;
+            }
+
+            if root.project.length != "" && !root.project.missing: Rectangle {
+                x: parent.width - self.width - 4px;
+                y: parent.height - self.height - 4px;
+                width: row-length.preferred-width + 8px;
+                height: 16px;
+                border-radius: Theme.r-xs;
+                background: Theme.scrim;
+
+                row-length := Text {
+                    text: root.project.length;
+                    color: Theme.on-scrim;
+                    font-family: Theme.font-technical;
+                    font-size: Theme.fs-xs;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 3px;
+
+            Text {
+                text: root.project.name;
+                color: root.project.missing ? Theme.fg-muted : Theme.fg;
+                font-size: Theme.fs-xl;
+                font-weight: Theme.weight-title;
+                overflow: elide;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.project.missing ? I18n.t("start.folderNotFound")
+                        : root.project.when;
+                    color: Theme.fg-dim;
+                    font-size: Theme.fs-sm;
+                    overflow: elide;
+                }
+
+                if !root.project.missing: FrameFact {
+                    frame: root.project.frame;
+                    ratio: root.project.ratio;
+                }
+            }
+        }
+
+        // A thumb's target, though the cross is small: the whole square
+        // at the row's end takes the press.
+        Rectangle {
+            width: 44px;
+
+            Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                glyph: Glyph.close;
+                size: 14px;
+                tint: forget.pressed || forget.has-hover ? Theme.fg : Theme.fg-dim;
+            }
+
+            forget := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.forgotten(); }
+            }
+        }
+    }
+}
+
+// The search over the projects: a pill with the glass at its start and a
+// cross at its end once there is something to clear.
+component SearchField inherits Rectangle {
+    in property <string> text;
+    in property <string> placeholder;
+    /// Set into a panel rather than standing on the page: a well with the
+    /// panel's own corners, no outline until it is in use.
+    in property <bool> sunken;
+
+    callback edited(text: string);
+
+    // Seeded, never bound: see PlainInput, same reason.
+    property <string> draft;
+    function seed() { root.draft = root.text; }
+    init => { root.seed(); }
+    changed text => {
+        if (!input.has-focus) {
+            root.seed();
+        }
+    }
+
+    height: root.sunken ? 38px : 34px;
+    border-radius: root.sunken ? 12px : self.height / 2;
+    background: root.sunken ? Theme.launch-well : Theme.launch-panel;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent
+        : touch.has-hover ? Theme.line-strong
+        : root.sunken ? Theme.line.with-alpha(0) : Theme.line;
+
+    animate border-color { duration: 120ms; }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+
+    Icon {
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        glyph: Glyph.search;
+        size: 14px;
+        tint: Theme.fg-dim;
+    }
+
+    input := TextInput {
+        x: 34px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width - 34px - 32px;
+        height: self.preferred-height;
+        text <=> root.draft;
+        color: Theme.fg;
+        font-size: Theme.fs-lg;
+        single-line: true;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.on-accent;
+        accessible-label: root.placeholder;
+        edited => { root.edited(self.text); }
+    }
+
+    if root.draft == "": Text {
+        x: 34px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width - 34px - 12px;
+        text: root.placeholder;
+        color: Theme.fg-dim;
+        font-size: Theme.fs-lg;
+        overflow: elide;
+    }
+
+    if root.draft != "": Rectangle {
+        x: parent.width - self.width - 6px;
+        y: (parent.height - self.height) / 2;
+        width: 24px;
+        height: 24px;
+        border-radius: self.width / 2;
+        background: clear.has-hover ? Theme.launch-field : Colors.transparent;
+
+        Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            glyph: Glyph.close;
+            size: 12px;
+            tint: Theme.fg-muted;
+        }
+
+        clear := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.draft = "";
+                root.edited("");
+            }
+        }
+    }
+}
+
+/// One of the page's links: where it goes by name - see `start::link` in
+/// Rust, and "shortcuts", which opens Settings - and the word on it.
+struct HomeLink {
+    name: string,
+    glyph: Glyph,
+    title: string,
+    /// Leaves the app for a web page: the arrow says so.
+    external: bool,
+}
+
+// One of the sidebar's verbs: a mark and a word, centred. The primary one
+// is the page's ink turned into a surface, the way the website's one light
+// pill is; the others are a step up from the panel they sit on.
+component SideButton inherits Pressable {
+    in property <Glyph> glyph;
+    in property <string> title;
+    in property <bool> primary;
+
+    property <color> ink: root.primary ? Theme.launch-page : Theme.fg;
+
+    label: root.title;
+    radius: 12px;
+    height: 44px;
+    background: root.primary
+        ? (root.down ? Theme.fg.with-alpha(0.82) : root.lit ? Theme.fg.with-alpha(0.9) : Theme.fg)
+        : (root.lit || root.down ? Theme.launch-field : Theme.launch-raised);
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    animate background { duration: 120ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+
+    HorizontalLayout {
+        alignment: center;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 9px;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                glyph: root.glyph;
+                size: 16px;
+                weight: root.primary ? 2.3 : 1.9;
+                tint: root.ink;
+            }
+        }
+
+        Text {
+            text: root.title;
+            color: root.ink;
+            font-size: Theme.fs-xl;
+            font-weight: Theme.weight-title;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// One of the page's links, as a line: a mark, the word, and an arrow out
+// when it opens a web page. The foot of the sidebar is a column of them,
+// and the narrow page's foot a list.
+component SideLink inherits Pressable {
+    in property <HomeLink> item;
+
+    label: root.item.title;
+    radius: 9px;
+    height: 34px;
+    background: root.lit || root.down ? Theme.launch-raised : Colors.transparent;
+
+    animate background { duration: 120ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                glyph: root.item.glyph;
+                size: 15px;
+                tint: root.lit ? Theme.fg : Theme.fg-muted;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.item.title;
+            color: root.lit ? Theme.fg : Theme.fg-muted;
+            font-size: Theme.fs-lg;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.item.external: VerticalLayout {
+            alignment: center;
+            Icon {
+                glyph: Glyph.arrow-up-right;
+                size: 12px;
+                tint: root.lit ? Theme.fg-muted : Theme.fg-dim;
+            }
+        }
+    }
+}
+
+// A word that goes somewhere: the version line's release notes.
+component TextLink inherits Pressable {
+    in property <string> text;
+
+    label: root.text;
+    radius: Theme.r-xs;
+    width: link-text.preferred-width + 14px;
+    height: 22px;
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: 3px;
+
+        link-text := Text {
+            text: root.text;
+            color: root.lit ? Theme.fg : Theme.fg-muted;
+            font-size: Theme.fs-sm;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                glyph: Glyph.arrow-up-right;
+                size: 11px;
+                tint: root.lit ? Theme.fg : Theme.fg-dim;
+            }
+        }
+    }
+}
+
+// The order the projects are in: two words in a well, the one in force on
+// a raised thumb. The search field's height, corners and ground, so the
+// two read as one set of tools.
+component SortSwitch inherits Rectangle {
+    in property <string> first;
+    in property <string> second;
+    in property <int> current;
+
+    callback changed(index: int);
+
+    property <bool> ring;
+    // From the words' *preferred* widths: both segments are as wide as the
+    // longer word needs, in whatever language.
+    property <length> seg-w: Math.max(one.preferred-width, two.preferred-width) + 30px;
+
+    width: 2 * root.seg-w + 6px;
+    height: 38px;
+    border-radius: 12px;
+    background: Theme.launch-well;
+
+    fs := FocusScope {
+        // :focus-visible - keyboard focus only, as in ChipRow.
+        focus-gained(reason) => {
+            root.ring = reason == FocusReason.tab-navigation;
+        }
+        focus-lost(reason) => {
+            root.ring = false;
+        }
+        key-pressed(event) => {
+            if (event.text == Key.RightArrow || event.text == Key.LeftArrow
+                || event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                root.changed(root.current == 0 ? 1 : 0);
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+
+    Rectangle {
+        x: 3px + (root.current == 1 ? root.seg-w : 0px);
+        y: 3px;
+        width: root.seg-w;
+        height: parent.height - 6px;
+        border-radius: 9px;
+        background: Theme.launch-field;
+
+        animate x { duration: 180ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+    }
+
+    one := Text {
+        x: 3px;
+        y: 0;
+        width: root.seg-w;
+        height: parent.height;
+        text: root.first;
+        color: root.current == 0 || touch-one.has-hover ? Theme.fg : Theme.fg-muted;
+        font-size: Theme.fs-lg;
+        font-weight: Theme.weight-title;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+
+        animate color { duration: 140ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+    }
+
+    two := Text {
+        x: 3px + root.seg-w;
+        y: 0;
+        width: root.seg-w;
+        height: parent.height;
+        text: root.second;
+        color: root.current == 1 || touch-two.has-hover ? Theme.fg : Theme.fg-muted;
+        font-size: Theme.fs-lg;
+        font-weight: Theme.weight-title;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+
+        animate color { duration: 140ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+    }
+
+    touch-one := TouchArea {
+        x: 0;
+        width: 3px + root.seg-w;
+        mouse-cursor: pointer;
+        clicked => {
+            fs.focus();
+            root.changed(0);
+        }
+    }
+
+    touch-two := TouchArea {
+        x: 3px + root.seg-w;
+        width: root.seg-w + 3px;
+        mouse-cursor: pointer;
+        clicked => {
+            fs.focus();
+            root.changed(1);
+        }
+    }
+
+    FocusRing {
+        active: root.ring;
+        radius: 12px;
+    }
+}
+
+// The greeting: the one display-sized line in the app, set the way the
+// website sets its headline - medium weight, tight tracking - in the
+// page's plain ink. On the wide page it is the projects' heading, the way
+// a music player's "Good evening" is the heading of what you played last.
+component Greeting inherits Text {
+    in property <bool> returning;
+
+    text: root.returning ? I18n.t("start.welcomeBack") : I18n.t("start.welcome");
+    color: Theme.fg;
+    font-weight: 500;
+    letter-spacing: -0.8px;
+    vertical-alignment: center;
+}
+
+// The section headings: a title, and room at the end of its row for what
+// works on the section - the search and the sort.
+component SectionHead inherits HorizontalLayout {
+    in property <string> text;
+    /// A count beside the title, when there is one to give.
+    in property <string> count;
+
+    spacing: 10px;
+
+    VerticalLayout {
+        alignment: center;
+        Text {
+            text: root.text;
+            color: Theme.fg;
+            font-size: 17px;
+            font-weight: Theme.weight-title;
+        }
+    }
+
+    if root.count != "": VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: count-text.preferred-width + 14px;
+            height: 20px;
+            border-radius: self.height / 2;
+            background: Theme.launch-field;
+
+            count-text := Text {
+                text: root.count;
+                color: Theme.fg-muted;
+                font-family: Theme.font-technical;
+                font-size: Theme.fs-sm;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    Rectangle { horizontal-stretch: 1; }
+
+    @children
+}
+
+// What the projects section says when there are none: what will be here,
+// not a blank. The verbs that fill it are the sidebar's, or the tile's on
+// the narrow page.
+component EmptyProjects inherits Rectangle {
+    border-radius: Theme.r-lg;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.launch-panel;
+    height: body.preferred-height;
+
+    body := VerticalLayout {
+        padding: 36px;
+        spacing: 12px;
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 52px;
+                height: 52px;
+                border-radius: self.width / 2;
+                background: Theme.launch-field;
+
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    glyph: Glyph.film;
+                    size: 22px;
+                    weight: 1.6;
+                    tint: Theme.fg-muted;
+                }
+            }
+        }
+
+        Text {
+            text: I18n.t("start.noProjectsYet");
+            color: Theme.fg;
+            font-size: 16px;
+            font-weight: Theme.weight-title;
+            horizontal-alignment: center;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            Text {
+                max-width: 460px;
+                text: I18n.t("start.noProjectsNote");
+                color: Theme.fg-muted;
+                font-size: Theme.fs-lg;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// The links, and the words on them, in one place: the wide page has them
+// at the foot of its sidebar, the narrow one as a list at its own foot.
+global Links {
+    out property <HomeLink> docs: {
+        name: "guides", glyph: Glyph.book, external: true,
+        title: I18n.t("start.documentation"),
+    };
+    out property <HomeLink> keys: {
+        name: "shortcuts", glyph: Glyph.keyboard, external: false,
+        title: I18n.t("start.keyboardShortcuts"),
+    };
+    out property <HomeLink> code: {
+        name: "github", glyph: Glyph.github, external: true,
+        title: "GitHub",
+    };
+    out property <HomeLink> chat: {
+        name: "discord", glyph: Glyph.discord, external: true,
+        title: "Discord",
+    };
+    out property <HomeLink> report: {
+        name: "report", glyph: Glyph.bug, external: true,
+        title: I18n.t("start.reportProblem"),
+    };
+    out property <[HomeLink]> desk: [docs, keys, code, chat, report];
+}
+
+// A soft light of colour behind the news card: a radial fade from `tint`
+// to nothing, sized and placed by its parent, so several overlap into one
+// glow the way paint runs together.
+component Glow inherits Rectangle {
+    in property <color> tint;
+    border-radius: self.width / 2;
+    background: @radial-gradient(circle, root.tint 0%, root.tint.with-alpha(0.55) 34%, root.tint.with-alpha(0) 70%);
+}
+
+// Concat's home on the web, as a card of warm light: orange running into
+// rose, magenta and a deep violet, with the line in large white type over
+// it. Its own colours in either theme - it is a picture, not a surface -
+// and a press opens the site.
+component NewsCard inherits Pressable {
+    in property <string> title;
+    in property <string> note;
+    /// The type steps down on a short card.
+    in property <bool> compact;
+    /// And again in the sidebar, where the card is a couple of hundred
+    /// pixels across.
+    in property <bool> small;
+
+    label: root.title;
+    radius: root.small ? 14px : root.compact ? 22px : 28px;
+    background: #e5475f;
+    clip: true;
+
+    Glow { x: -root.width * 0.55; y: root.height * 0.05; width: root.width * 1.25; height: self.width; tint: #f8b640; }
+    Glow { x: root.width * 0.35; y: -root.height * 0.9; width: root.width * 1.0; height: self.width; tint: #f06a3c; }
+    Glow { x: root.width * 0.25; y: root.height * 0.05; width: root.width * 0.95; height: self.width; tint: #e43fd6; }
+    Glow { x: root.width * 0.5; y: root.height * 0.25; width: root.width * 1.0; height: self.width; tint: #4a12d9; }
+    Glow { x: root.width * 0.72; y: root.height * 0.55; width: root.width * 0.7; height: self.width; tint: #3a0bc2; }
+    Glow { x: -root.width * 0.3; y: root.height * 0.72; width: root.width * 0.55; height: self.width; tint: #5c0f3c; }
+
+    // A wash of light under the pointer, the card's own hover.
+    Rectangle {
+        background: #ffffff;
+        opacity: root.lit ? 0.07 : 0.0;
+        animate opacity { duration: 160ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    }
+
+    VerticalLayout {
+        padding: root.small ? 16px : root.compact ? 22px : 30px;
+        spacing: 10px;
+
+        Text {
+            text: root.title;
+            color: #ffffff;
+            font-size: root.small ? 19px : root.compact ? 24px : 31px;
+            font-weight: 500;
+            letter-spacing: root.small ? -0.3px : -0.6px;
+            wrap: word-wrap;
+            vertical-stretch: 1;
+            vertical-alignment: top;
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: root.note;
+                color: #ffffff;
+                opacity: 0.9;
+                font-size: root.small ? Theme.fs : Theme.fs-lg;
+                font-weight: 500;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: end;
+                Icon {
+                    glyph: Glyph.arrow-up-right;
+                    size: 14px;
+                    weight: 2.2;
+                    tint: #ffffff;
+                }
+            }
+        }
+    }
+}
+
+// ── the screen ───────────────────────────────────────────────────────────
+
+// The wide page: a desk's window, from 680px across to a 4K screen.
+//
+// Two panels on the window's ground, the shape a creative tool's home has:
+//
+// - a sidebar that stays put: the verbs at its head - New project, Open
+//   project and, where CapCut has drafts here, Import - then what is new in
+//   this version, and the page's links as a column of lines at its foot;
+// - the projects, in a panel of their own that takes every pixel the
+//   sidebar leaves and scrolls by itself, so the verbs and the links never
+//   leave the screen however many projects there are.
+component WideHome inherits Rectangle {
+    in property <[RecentProjectData]> recents;
+    in property <int> recents-total;
+    in property <string> query;
+    in property <int> sort;
+    in property <bool> busy;
+    in property <string> version;
+    /// CapCut has drafts on this machine, which can come in as projects.
+    in property <bool> capcut;
+
+    callback compose();
+    callback open();
+    callback import-capcut();
+    callback open-recent(path: string);
+    callback forget-recent(path: string);
+    callback reveal-recent(path: string);
+    callback search-edited(query: string);
+    callback sort-changed(sort: int);
+    callback link(name: string);
+
+    /// Between the panels, and between them and the window's edges.
+    property <length> gutter: 12px;
+    /// The title strip is the margin above; the panels start just under it.
+    property <length> top: 4px;
+    property <length> panel-h: root.height - root.top - root.gutter;
+    property <length> side-w: root.width >= 1180px ? 248px : 216px;
+    /// The margin the projects keep from their panel's edges.
+    property <length> inset: Math.max(20px, Math.min(36px, main.width / 28));
+    property <bool> searchable: root.recents-total > 8;
+    property <length> greeting-size: Math.max(26px, Math.min(32px, main.width / 34));
+    /// No room for the greeting and the tools on one row.
+    property <bool> stacked: main.width < 820px;
+
+    // ── the sidebar ──────────────────────────────────────────────────
+    side := Rectangle {
+        x: root.gutter;
+        y: root.top;
+        width: root.side-w;
+        height: root.panel-h;
+        border-radius: 18px;
+        background: Theme.launch-panel;
+
+        property <int> verbs: root.capcut ? 3 : 2;
+        property <length> verbs-h: self.verbs * 44px + (self.verbs - 1) * 8px;
+        property <length> links-h: Links.desk.length * 34px;
+        property <length> news-h: 156px;
+        /// The news card is the one thing here a short window can do
+        /// without: the verbs and the links keep their room first.
+        property <bool> news: self.height >= self.verbs-h + self.links-h + self.news-h + 64px;
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            SideButton {
+                primary: true;
+                glyph: Glyph.plus;
+                title: I18n.t("start.newProject");
+                enabled: !root.busy;
+                clicked => { root.compose(); }
+            }
+
+            SideButton {
+                glyph: Glyph.folder;
+                title: I18n.t("start.openProject");
+                enabled: !root.busy;
+                clicked => { root.open(); }
+            }
+
+            if root.capcut: SideButton {
+                glyph: Glyph.import;
+                title: I18n.t("start.importCapcut");
+                enabled: !root.busy;
+                clicked => { root.import-capcut(); }
+            }
+
+            Rectangle { vertical-stretch: 1; }
+
+            if side.news: NewsCard {
+                height: side.news-h;
+                small: true;
+                title: I18n.t("start.onTheWeb");
+                note: I18n.t("start.onTheWebNote");
+                clicked => { root.link("website"); }
+            }
+
+            VerticalLayout {
+                padding-top: 4px;
+
+                for item in Links.desk: SideLink {
+                    item: item;
+                    clicked => { root.link(item.name); }
+                }
+            }
+        }
+    }
+
+    // ── the projects ─────────────────────────────────────────────────
+    main := Rectangle {
+        x: side.x + side.width + root.gutter;
+        y: root.top;
+        width: root.width - self.x - root.gutter;
+        height: root.panel-h;
+        border-radius: 18px;
+        background: Theme.launch-panel;
+        clip: true;
+
+        flick := Flickable {
+            content-width: self.width;
+            content-height: Math.max(self.height, body.preferred-height);
+            interactive: body.preferred-height > self.height;
+
+            body := VerticalLayout {
+                x: 0;
+                y: 0;
+                width: flick.width;
+                height: self.preferred-height;
+                padding: root.inset;
+                padding-top: root.inset + 2px;
+                alignment: start;
+
+                // ── the head ─────────────────────────────────────────
+                // One row: the greeting, which is the projects' heading,
+                // and at its end what works on them - the order and the
+                // search - once there are more than a page of them: by
+                // the time there are more than a screen holds, the eye is
+                // not a search.
+                if !root.stacked: HorizontalLayout {
+                    height: 44px;
+                    spacing: 10px;
+
+                    Greeting {
+                        returning: root.recents-total > 0;
+                        font-size: root.greeting-size;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    if root.searchable: VerticalLayout {
+                        alignment: center;
+                        SortSwitch {
+                            first: I18n.t("start.sortRecent");
+                            second: I18n.t("start.sortName");
+                            current: root.sort;
+                            changed(index) => { root.sort-changed(index); }
+                        }
+                    }
+
+                    if root.searchable: VerticalLayout {
+                        alignment: center;
+                        SearchField {
+                            width: Math.min(300px, main.width * 0.3);
+                            sunken: true;
+                            text: root.query;
+                            placeholder: I18n.t("start.searchProjects");
+                            edited(text) => { root.search-edited(text); }
+                        }
+                    }
+                }
+
+                // The same, in a panel too narrow for one row - a small
+                // window, or a language with longer words: the greeting
+                // over the tools, the search taking what the order leaves.
+                if root.stacked: VerticalLayout {
+                    spacing: 14px;
+
+                    HorizontalLayout {
+                        alignment: start;
+                        Greeting {
+                            returning: root.recents-total > 0;
+                            font-size: root.greeting-size;
+                            max-width: main.width - 2 * root.inset;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if root.searchable: HorizontalLayout {
+                        spacing: 10px;
+
+                        SearchField {
+                            horizontal-stretch: 1;
+                            sunken: true;
+                            text: root.query;
+                            placeholder: I18n.t("start.searchProjects");
+                            edited(text) => { root.search-edited(text); }
+                        }
+
+                        SortSwitch {
+                            first: I18n.t("start.sortRecent");
+                            second: I18n.t("start.sortName");
+                            current: root.sort;
+                            changed(index) => { root.sort-changed(index); }
+                        }
+                    }
+                }
+
+                // What Concat is, for someone who has just met it.
+                if root.recents-total == 0: VerticalLayout {
+                    padding-top: 6px;
+                    Text {
+                        text: I18n.t("start.welcomeNote");
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-xl;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle { height: root.recents-total == 0 ? 24px : 14px; }
+
+                if root.recents-total == 0: EmptyProjects { }
+
+                if root.recents-total > 0 && root.recents.length == 0: Text {
+                    text: I18n.t1("start.noMatches", root.query);
+                    color: Theme.fg-muted;
+                    font-size: Theme.fs-lg;
+                    wrap: word-wrap;
+                }
+
+                ProjectsGrid {
+                    recents: root.recents;
+                    enabled: !root.busy;
+                    can-reveal: true;
+                    opened(path) => { root.open-recent(path); }
+                    forgotten(path) => { root.forget-recent(path); }
+                    revealed(path) => { root.reveal-recent(path); }
+                }
+            }
+        }
+
+        if flick.interactive: ThinScrollbar {
+            x: parent.width - self.width - 3px;
+            y: 0;
+            height: parent.height;
+            viewport: parent.height;
+            content: flick.content-height;
+            offset: -flick.content-y;
+            scrolled(to) => { flick.content-y = -to; }
+        }
+    }
+}
+
+// The narrow page: a phone held upright, or a desk's window squeezed that
+// far. Stacked the way a phone's own apps are - the greeting with Settings
+// beside it, New project across the width under the thumb, the projects as
+// a list, and the learn cards as one grouped list at the foot.
+component NarrowHome inherits Rectangle {
+    in property <[RecentProjectData]> recents;
+    in property <int> recents-total;
+    in property <string> query;
+    in property <bool> busy;
+    in property <string> version;
+    in property <bool> capcut;
+
+    callback compose();
+    callback open();
+    callback import-capcut();
+    callback open-settings();
+    callback open-recent(path: string);
+    callback forget-recent(path: string);
+    callback search-edited(query: string);
+    callback link(name: string);
+
+    property <length> pad: 16px;
+    property <bool> searchable: root.recents-total > 8;
+
+    flick := Flickable {
+        content-width: self.width;
+        content-height: Math.max(self.height, stack.preferred-height);
+        interactive: stack.preferred-height > self.height;
+
+        stack := VerticalLayout {
+            x: 0;
+            y: 0;
+            width: flick.width;
+            height: self.preferred-height;
+            padding-left: root.pad;
+            padding-right: root.pad;
+            padding-top: 24px;
+            padding-bottom: 28px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.recents-total == 0
+                        ? I18n.t("start.welcome")
+                        : I18n.t("start.welcomeBack");
+                    color: Theme.fg;
+                    font-size: 26px;
+                    font-weight: Theme.weight-display;
+                    letter-spacing: -0.6px;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    BarAction {
+                        glyph: Glyph.folder;
+                        label: I18n.t("start.openProject");
+                        enabled: !root.busy;
+                        clicked => { root.open(); }
+                    }
+                }
+
+                if root.capcut: VerticalLayout {
+                    alignment: center;
+                    BarAction {
+                        glyph: Glyph.import;
+                        label: I18n.t("start.importCapcut");
+                        enabled: !root.busy;
+                        clicked => { root.import-capcut(); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    BarAction {
+                        glyph: Glyph.settings;
+                        label: I18n.t("common.settings");
+                        enabled: !root.busy;
+                        clicked => { root.open-settings(); }
+                    }
+                }
+            }
+
+            Rectangle { height: 6px; }
+
+            Text {
+                text: root.recents-total == 0
+                    ? I18n.t("start.welcomeNote")
+                    : I18n.t("start.welcomeBackNote");
+                color: Theme.fg-muted;
+                font-size: Theme.fs-lg;
+                wrap: word-wrap;
+            }
+
+            Rectangle { height: 20px; }
+
+            // New project across the width: the one thing on the screen
+            // that starts something, where a thumb reaches.
+            CreateTile {
+                height: 72px;
+                primary: true;
+                glyph: Glyph.plus;
+                title: I18n.t("start.newProject");
+                note: I18n.t("start.newProjectNote");
+                enabled: !root.busy;
+                clicked => { root.compose(); }
+            }
+
+            Rectangle { height: 32px; }
+
+            SectionHead {
+                height: 28px;
+                text: I18n.t("start.recentProjects");
+                count: root.recents-total > 0 ? "\{root.recents-total}" : "";
+            }
+
+            if root.searchable: VerticalLayout {
+                padding-top: 12px;
+                SearchField {
+                    text: root.query;
+                    placeholder: I18n.t("start.searchProjects");
+                    edited(text) => { root.search-edited(text); }
+                }
+            }
+
+            Rectangle { height: 10px; }
+
+            if root.recents-total == 0: EmptyProjects { }
+
+            if root.recents-total > 0 && root.recents.length == 0: Text {
+                text: I18n.t1("start.noMatches", root.query);
+                color: Theme.fg-muted;
+                font-size: Theme.fs-lg;
+                wrap: word-wrap;
+            }
+
+            for project in root.recents: ProjectRow {
+                project: project;
+                enabled: !root.busy;
+                opened => { root.open-recent(project.path); }
+                forgotten => { root.forget-recent(project.path); }
+            }
+
+            Rectangle { height: 32px; }
+
+            NewsCard {
+                height: 150px;
+                compact: true;
+                title: I18n.t("start.onTheWeb");
+                note: I18n.t("start.onTheWebNote");
+                clicked => { root.link("website"); }
+            }
+
+            Rectangle { height: 12px; }
+
+            // The page's links, as the sidebar's foot has them on a desk:
+            // one line each, on one surface.
+            Rectangle {
+                border-radius: Theme.r-lg;
+                background: Theme.launch-panel;
+                height: list.preferred-height;
+
+                list := VerticalLayout {
+                    padding: 6px;
+
+                    for item in Links.desk: SideLink {
+                        height: 44px;
+                        item: item;
+                        clicked => { root.link(item.name); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The launch screen: the window's own ground under all of it - no card
+// round the whole thing, no shadow. A setup screen is not a dialog floating
+// over something; it *is* the window. Two shapes by the width it is given,
+// since a Slint layout has no wrap; see WideHome and NarrowHome.
+export component StartScreen inherits Rectangle {
+    /// The projects the grid shows: the search applied and the sort.
+    in property <[RecentProjectData]> recents;
+    /// How many there are before the search.
+    in property <int> recents-total;
+    in property <string> query;
+    in property <int> sort;
+    /// A project is being made: every verb on the page waits for it.
+    in property <bool> busy;
+    /// "0.2.7"
+    in property <string> version;
+    /// CapCut has drafts on this machine.
+    in property <bool> capcut;
+
+    /// Put up the sheet a new project is described on.
+    callback compose();
+    /// Open a project that already exists, picked from disk.
+    callback open();
+    /// Make a project of a CapCut draft, picked from CapCut's drafts.
+    callback import-capcut();
+    callback open-recent(path: string);
+    callback forget-recent(path: string);
+    callback reveal-recent(path: string);
+    callback open-settings();
+    callback search-edited(query: string);
+    callback sort-changed(sort: int);
+    /// One of the page's links, by name; see `start::link` in Rust.
+    callback link(name: string);
+
+    property <bool> narrow: root.width < 680px;
+
+    background: Theme.launch-page;
+    clip: true;
+
+    if !root.narrow: WideHome {
+        width: root.width;
+        height: root.height;
+        recents: root.recents;
+        recents-total: root.recents-total;
+        query: root.query;
+        sort: root.sort;
+        busy: root.busy;
+        version: root.version;
+        capcut: root.capcut;
+        compose => { root.compose(); }
+        open => { root.open(); }
+        import-capcut => { root.import-capcut(); }
+        open-recent(path) => { root.open-recent(path); }
+        forget-recent(path) => { root.forget-recent(path); }
+        reveal-recent(path) => { root.reveal-recent(path); }
+        search-edited(query) => { root.search-edited(query); }
+        sort-changed(sort) => { root.sort-changed(sort); }
+        link(name) => { root.link(name); }
+    }
+
+    if root.narrow: NarrowHome {
+        width: root.width;
+        height: root.height;
+        recents: root.recents;
+        recents-total: root.recents-total;
+        query: root.query;
+        busy: root.busy;
+        version: root.version;
+        capcut: root.capcut;
+        compose => { root.compose(); }
+        open => { root.open(); }
+        import-capcut => { root.import-capcut(); }
+        open-settings => { root.open-settings(); }
+        open-recent(path) => { root.open-recent(path); }
+        forget-recent(path) => { root.forget-recent(path); }
+        search-edited(query) => { root.search-edited(query); }
+        link(name) => { root.link(name); }
+    }
+}
+
+// ── the sheet ────────────────────────────────────────────────────────────
+
+// The new project's form, over the window: what the card at the head of
+// the grid and the rail's first verb both open.
+//
+// Its parts are the launch screen's own — the plain field, the chip
+// ladders, the ink-filled pill — rather than the other sheets' fields and
+// buttons, because it is the launch screen's form and wears the launch
+// screen's clothes; it is held here with them for that reason. The window
+// root places it with the other sheets, since a sheet has to be declared
+// where it is drawn, and it is drawn over everything.
+export component NewProjectDialog inherits Modal {
+    in property <StartData> data;
+    /// The three ladders. The numbers behind each index are Rust's, so
+    /// there is one place that knows what 4K is in pixels and that 29.97 is
+    /// 30000 over 1001 — see `ASPECTS`, `SIZES` and `RATES` in the
+    /// window.
+    in property <[ChipOption]> aspects;
+    in property <[ChipOption]> sizes;
+    in property <[ChipOption]> rates;
+
+    callback name-edited(name: string);
+    callback location-edited(path: string);
+    callback browse();
+    callback aspect-changed(index: int);
+    callback size-changed(index: int);
+    callback rate-changed(index: int);
+    callback custom-width-edited(width: float);
+    callback custom-height-edited(height: float);
+    callback custom-fps-edited(fps: float);
+    callback canvas-changed(value: color);
+    callback create();
+    callback dismiss-error();
+
+    /// A narrow window: every label over its value, every chip row across
+    /// the width, the button across the width with its line under it.
+    property <bool> narrow: root.width < 680px;
+    /// A project needs somewhere to go. Everything else has a default.
+    property <bool> can-create: !root.data.busy && root.data.location != "";
+
+    open: root.data.composing;
+    title: I18n.t("start.newProject");
+    glyph: Glyph.plus;
+    // Not while creating: the sheet is what the notice lands on, and a
+    // sheet dismissed out from under a create is a create nobody hears
+    // about.
+    dismissable: !root.data.busy;
+    // Wide enough for six rates a row, with their readout beside an 84px
+    // label, and no wider than the window less a margin, on a phone.
+    surface-width: Math.min(640px, root.width - 32px);
+
+    // The caret goes to the name each time the sheet comes up, with the
+    // name selected, so the default is replaced by typing over it. From
+    // here rather than the field's own `init`: the sheet is built once,
+    // hidden, when the window is, and shown many times after.
+    changed open => {
+        if (root.open) {
+            name-field.take-focus();
+        }
+    }
+
+    VerticalLayout {
+        padding-left: root.narrow ? 18px : 26px;
+        padding-right: root.narrow ? 18px : 26px;
+        padding-top: 16px;
+        padding-bottom: 22px;
+
+        // What the form is for, before the form: the one line a person
+        // should read before choosing.
+        Text {
+            text: I18n.t("start.settingsApplyWholeEdit");
+            color: Theme.fg-muted;
+            font-size: Theme.fs;
+            wrap: word-wrap;
+        }
+
+        // Files dropped on the launch screen: the sheet is up because of
+        // them, and says where they are going.
+        if root.data.dropped > 0: HorizontalLayout {
+            padding-top: 10px;
+            spacing: 8px;
+
+            VerticalLayout {
+                alignment: start;
+                padding-top: 1px;
+                Icon {
+                    glyph: Glyph.import;
+                    size: 13px;
+                    tint: Theme.accent;
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.data.dropped == 1
+                    ? I18n.t("start.droppedOneFile")
+                    : I18n.t1("start.droppedFiles", "\{root.data.dropped}");
+                color: Theme.fg;
+                font-size: Theme.fs;
+                wrap: word-wrap;
+            }
+        }
+
+        FormRow {
+            label: I18n.upper("common.name");
+            stacked: root.narrow;
+
+            name-field := PlainInput {
+                text: root.data.name;
+                placeholder: I18n.t("common.untitledProject");
+                enabled: !root.data.busy;
+                edited(text) => { root.name-edited(text); }
+                accepted => { root.create(); }
+            }
+        }
+
+        FormRow {
+            label: I18n.upper("start.location");
+            stacked: root.narrow;
+
+            HorizontalLayout {
+                spacing: 12px;
+
+                PlainInput {
+                    horizontal-stretch: 1;
+                    text: root.data.location;
+                    placeholder: I18n.t("start.chooseAFolder");
+                    size: Theme.fs;
+                    face: Theme.font-technical;
+                    enabled: !root.data.busy;
+                    edited(text) => { root.location-edited(text); }
+                    accepted => { root.create(); }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    LinkButton {
+                        label: I18n.t("start.choose");
+                        enabled: !root.data.busy;
+                        // The field beside this ignores a new value while it
+                        // holds the caret (see PlainInput), so a folder picked
+                        // with the caret still in it never showed. Let go of
+                        // it first; the window's press-away blur only covers
+                        // a mouse, not a touch, a pen or the keyboard.
+                        clicked => {
+                            Focus.release();
+                            root.browse();
+                        }
+                    }
+                }
+            }
+        }
+
+        FormRow {
+            label: I18n.upper("start.shape");
+            stacked: root.narrow;
+
+            HorizontalLayout {
+                spacing: 16px;
+
+                ChipRow {
+                    horizontal-stretch: 1;
+                    options: root.aspects;
+                    current: root.data.aspect;
+                    // A typed frame is its own shape.
+                    enabled: !root.data.busy && root.data.size < root.sizes.length;
+                    block: root.narrow;
+                    // Seven shapes are past a phone's width; four to a
+                    // row there, as the sizes wrap three. On a desk too
+                    // when the sheet is too narrow for the seven on one
+                    // line: they ran on under the frame drawn at the
+                    // row's end (#688).
+                    per-row: root.narrow || self.width < 540px ? 4 : 0;
+                    changed(index) => { root.aspect-changed(index); }
+                }
+
+                // The chosen frame at the row's end, drawn rather than
+                // described: the one thing on this sheet that shows what
+                // the numbers mean.
+                if !root.narrow: VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    FrameShape {
+                        room: 32px;
+                        ratio: root.data.frame-aspect;
+                    }
+                }
+            }
+        }
+
+        FormRow {
+            label: I18n.upper("common.size");
+            stacked: root.narrow;
+
+            VerticalLayout {
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 16px;
+
+                    ChipRow {
+                        horizontal-stretch: 1;
+                        options: root.sizes;
+                        extra: I18n.t("common.custom");
+                        current: root.data.size;
+                        enabled: !root.data.busy;
+                        block: root.narrow;
+                        // Five chips and the readout do not fit one line of
+                        // a phone held upright: 4K and Custom ran off the
+                        // edge out of reach (#356). Three to a row there,
+                        // as the frame rates wrap four.
+                        per-row: root.narrow ? 3 : 0;
+                        changed(index) => { root.size-changed(index); }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Text {
+                            text: root.data.size-readout;
+                            color: Theme.fg-dim;
+                            font-family: Theme.font-technical;
+                            font-size: Theme.fs-sm;
+                        }
+                    }
+                }
+
+                // The typed frame: width by height, each side even and
+                // within 16 to 8192, which Rust rounds a typed number to.
+                if root.data.size == root.sizes.length: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    NumberField {
+                        width: 96px;
+                        value: root.data.custom-width;
+                        minimum: 16;
+                        maximum: 8192;
+                        step: 2;
+                        unit: "W";
+                        enabled: !root.data.busy;
+                        changed(value) => { root.custom-width-edited(value); }
+                    }
+
+                    Text {
+                        text: "×";
+                        color: Theme.fg-dim;
+                        vertical-alignment: center;
+                    }
+
+                    NumberField {
+                        width: 96px;
+                        value: root.data.custom-height;
+                        minimum: 16;
+                        maximum: 8192;
+                        step: 2;
+                        unit: "H";
+                        enabled: !root.data.busy;
+                        changed(value) => { root.custom-height-edited(value); }
+                    }
+                }
+            }
+        }
+
+        FormRow {
+            label: I18n.upper("common.frameRate");
+            stacked: root.narrow;
+
+            VerticalLayout {
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 16px;
+
+                    // Eleven rates and Custom in a list, not a wall of
+                    // twelve buttons: most edits want one of three, and
+                    // the rest are there when the list is opened.
+                    Select {
+                        width: 168px;
+                        options: root.data.rate-options;
+                        current: root.data.rate;
+                        enabled: !root.data.busy;
+                        changed(index) => { root.rate-changed(index); }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Text {
+                            text: root.data.rate-readout;
+                            color: Theme.fg-dim;
+                            font-family: Theme.font-technical;
+                            font-size: Theme.fs-sm;
+                        }
+                    }
+                }
+
+                // The typed rate, from 1 to 240. The readout above says the
+                // fraction it is kept as: 23.976 is 24000/1001.
+                if root.data.rate == root.rates.length: HorizontalLayout {
+                    alignment: start;
+
+                    NumberField {
+                        width: 112px;
+                        value: root.data.custom-fps;
+                        minimum: 1;
+                        maximum: 240;
+                        step: 1;
+                        precision: 3;
+                        unit: "fps";
+                        enabled: !root.data.busy;
+                        changed(value) => { root.custom-fps-edited(value); }
+                    }
+                }
+            }
+        }
+
+        // What shows where no picture covers the frame; see CanvasPicker.
+        FormRow {
+            label: I18n.upper("start.background");
+            last: true;
+            stacked: root.narrow;
+
+            CanvasPicker {
+                value: root.data.canvas;
+                enabled: !root.data.busy;
+                changed(value) => { root.canvas-changed(value); }
+            }
+        }
+
+        // The notice, above the button, wrapping to as many lines as the
+        // error takes: an elided error is half an error, and on a phone
+        // that is most of it.
+        if root.data.error != "": Rectangle {
+            height: notice.preferred-height + 4px;
+
+            notice := Rectangle {
+                x: 0;
+                y: 4px;
+                width: parent.width;
+                height: self.preferred-height;
+                border-radius: Theme.r;
+                background: Theme.danger-soft;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 6px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        alignment: start;
+                        padding-top: 2px;
+                        Icon {
+                            glyph: Glyph.info;
+                            size: 13px;
+                            tint: Theme.danger;
+                        }
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.data.error;
+                        color: Theme.danger;
+                        font-size: Theme.fs;
+                        wrap: word-wrap;
+                    }
+
+                    VerticalLayout {
+                        alignment: start;
+                        CopyChip {
+                            text: root.data.error;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: start;
+                        Rectangle {
+                            width: 22px;
+                            height: 22px;
+                            border-radius: Theme.r-xs;
+
+                            Icon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                glyph: Glyph.close;
+                                size: 11px;
+                                tint: Theme.danger;
+                            }
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.dismiss-error(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 22px; }
+
+        // The button and the line about what pressing it does to the disk:
+        // side by side where there is room, the button across the width
+        // and the line under it on a phone, where a pill a thumb can miss
+        // is a pill that will be missed.
+        if !root.narrow: HorizontalLayout {
+            spacing: 18px;
+
+            PillButton {
+                primary: true;
+                label: root.data.busy
+                    ? I18n.t("start.creating")
+                    : I18n.t("start.create");
+                enabled: root.can-create;
+                clicked => { root.create(); }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: I18n.t("start.projectFolderCreatedNow");
+                    color: Theme.fg-muted;
+                    font-size: Theme.fs-prose;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if root.narrow: VerticalLayout {
+            spacing: 12px;
+
+            PillButton {
+                primary: true;
+                block: true;
+                label: root.data.busy
+                    ? I18n.t("start.creating")
+                    : I18n.t("start.create");
+                enabled: root.can-create;
+                clicked => { root.create(); }
+            }
+
+            Text {
+                text: I18n.t("start.projectFolderCreatedNow");
+                color: Theme.fg-muted;
+                font-size: Theme.fs-prose;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

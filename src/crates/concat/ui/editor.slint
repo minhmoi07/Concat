@@ -1,0 +1,608 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Jareer Abdullah and Concat contributors
+
+import { EffectData } from "demo/effects-panel.slint";
+import {
+    AppliedEntryData, AppliedParamData, CatalogueEntryData, ChainChoiceData, ColourKnobData,
+    TransitionChoiceData,
+} from "inspector/clip-inspector.slint";
+import {
+    CurveData, CurveGroupData, WheelData, WheelGroupData,
+} from "inspector/grading.slint";
+import {
+    MediaFilter, MediaItemData, TemplateCardData, TextPresetData,
+} from "workspace/media-pane.slint";
+import { CaptionsSheetData } from "dialogs/captions.slint";
+import { DockDivider, DockSide, SeatBox } from "dock.slint";
+import { PaneKind } from "workspace/pane-switcher.slint";
+import { MenuItemData } from "primitives/context-menu.slint";
+import {
+    ClipData, ClipField, ClipTextField, DropData, SelectedClipData, SelectedTransitionData,
+    StageGuideData, StageItemData, TimelineTabData, TimelineTool, TrackData,
+    TrackSize,
+} from "timeline/model.slint";
+
+// Everything the four editor views read and everything they report, in one
+// place that is not a parent.
+//
+// It was threaded down instead: Rust set a hundred properties on the window,
+// the window passed them to the workspace, and the workspace passed each one
+// on to the pane that wanted it. That is the ordinary way to do it and it was
+// fine while each view existed exactly once — the chain had one link per view.
+//
+// Two seats showing the same view breaks it. A view that can appear twice has
+// to be *instantiated* twice, and every instance would need its own copy of
+// the same hundred bindings; four seats times four views is sixteen copies of
+// a wiring harness that already ran to four hundred lines at one copy each.
+//
+// A global has no such arithmetic. Rust binds it once, any number of instances
+// read it, and a seat is then only a box with a name in it — see Seat, which
+// is the whole of what forwarding is left.
+export global Editor {
+    // ── the layout ───────────────────────────────────────────────────────
+    //
+    // The arrangement is a tree and it lives in Rust; see dock.slint. These
+    // two are that tree walked into boxes, and everything the workspace draws
+    // it draws out of them.
+    in-out property <[SeatBox]> seats;
+    in-out property <[DockDivider]> dividers;
+
+    /// The workspace's own box, on the way *up*. Rust lays out in pixels
+    /// because the minimum a pane may be squeezed to is a number of pixels,
+    /// and it cannot know the window's size any other way.
+    callback workspace-resized(width: length, height: length);
+
+    /// A seat's dropdown was used: show this view in this seat, and leave
+    /// every other seat alone.
+    callback dock-set(seat: int, kind: PaneKind);
+    /// The window's add-panel list was used. Where it lands is the layout's
+    /// business, not the caller's — see `dock-add` in main.rs.
+    callback dock-add(kind: PaneKind);
+    /// A seat closed itself. The seat beside it takes the room, which is the
+    /// split they were two halves of ceasing to exist.
+    callback dock-remove(seat: int);
+    /// A panel was dragged from one seat and dropped on another. The middle
+    /// trades the two; an edge splits the seat it landed on.
+    callback dock-dropped(from: int, onto: int, side: DockSide);
+
+    /// A gutter went down, and then moved. Two callbacks rather than one
+    /// absolute position, because the ratio a drag is adjusting is the one it
+    /// started from — see the pane splitters, which have the same shape.
+    callback divider-pressed(index: int);
+    callback divider-dragged(index: int, delta: length);
+
+    // ── the library ──
+    in-out property <[MediaItemData]> media;
+    in-out property <[TemplateCardData]> templates;
+    in-out property <int> media-count-all;
+    in-out property <int> media-count-video;
+    in-out property <int> media-count-audio;
+    in-out property <int> media-count-images;
+    in-out property <int> media-count-speech;
+    in-out property <int> media-count-processed;
+    in-out property <int> media-selected-count;
+    in-out property <bool> importing;
+    /// What the bin is narrowed to. Rust's, so the editor can point the
+    /// bin at a file it just made; the sidebar reports a pick through
+    /// `media-filter-changed` and reads the answer back from here.
+    in-out property <MediaFilter> media-filter;
+    /// Bumped when the library should turn to its Media page: a file the
+    /// editor made and put in the bin, selected, is there to be seen.
+    in-out property <int> media-jump-token;
+
+    callback import-media();
+    callback media-filter-changed(filter: MediaFilter);
+    callback media-sort-changed(index: int);
+    callback media-select(id: int, toggle: bool, range: bool);
+    /// The media bin took a press; Ctrl+A selects its cards (#696).
+    callback media-focused();
+    /// A marquee closed over the bin's grid, as the block of cells it caught.
+    /// See MediaGrid.band-selected: the grid is placed by arithmetic, so the
+    /// panel resolves the geometry and Rust only maps cells back to rows.
+    callback media-band-selected(columns: int, from-col: int, to-col: int,
+        from-row: int, to-row: int, additive: bool);
+    callback media-remove(id: int);
+    callback media-remove-selected();
+    callback media-activate(id: int);
+    /// Right-click on a card in the bin: Rust fills `menu-items` for the
+    /// file and bumps `menu-token`, the same round trip as `clip-context`.
+    callback media-context(id: int);
+
+    // library catalogue pages
+    /// The Latin presets, for the desktop's Styles shelf.
+    in-out property <[TextPresetData]> style-presets;
+    /// The presets for other writing, for its Languages shelf.
+    in-out property <[TextPresetData]> language-presets;
+    /// A title placed at the playhead in the look `preset` names;
+    /// "default" is the plain title.
+    callback library-add-text(preset: string);
+    /// The Stickers page placed a shape: which figure, and what to call
+    /// the clip, in the interface's language.
+    callback library-add-shape(shape: string, label: string);
+    callback library-apply-effect(effect-id: string);
+    callback library-apply-transition(transition-id: string);
+    /// Filters page: lay the look down as a layer at the playhead.
+    callback library-apply-filter(filter-id: string, label: string);
+    /// Filters page: show the look over the whole picture without laying
+    /// it down, which is what a single click on a card does. The same id
+    /// again takes it off.
+    callback library-audition-filter(filter-id: string);
+    /// The look being shown that way, by id, or empty: its card draws
+    /// itself picked while it is.
+    in-out property <string> library-audition;
+    callback library-apply-audio(effect-id: string);
+    callback library-save-template();
+    callback library-use-template(path: string);
+    /// Adjustments page: import `.cube` tables as looks of the user's own,
+    /// which its LUTs shelf lists.
+    callback library-import-lut();
+    /// Adjustments page: lay an adjustment layer at the playhead - the
+    /// colour panel's package at its defaults over everything beneath it -
+    /// called `label`, in the interface's language.
+    callback library-add-adjustment(label: string);
+    /// Adjustments page: a LUT onto the selected clip's chain, or with
+    /// nothing selected, laid at the playhead as a layer of its own.
+    callback library-apply-lut(lut-id: string, label: string);
+    /// Effects and Filters pages: read the user's effects folder again, so
+    /// a package written or dropped in while the app runs shows up without
+    /// a restart, and one that will not load says why.
+    callback library-reload-packages();
+
+    // ── the inspector ──
+    in-out property <SelectedClipData> selected-clip;
+    /// The transition selected on its own; see SelectedTransitionData.
+    in-out property <SelectedTransitionData> selected-transition;
+    /// The selected clip's media's audio tracks, one label each, in file
+    /// order - "Track 1 · stereo", "Mic/Aux · mono". Empty unless the file
+    /// has more than one, which is when the Audio panel offers the choice.
+    /// Beside `selected-clip` rather than inside it: a list in a struct is a
+    /// fresh model on every publish, and every panel would re-seed for it.
+    in-out property <[string]> audio-tracks;
+    callback clip-set(field: ClipField, value: float);
+    callback clip-set-text(field: ClipTextField, value: string);
+    /// A title's words as typed, and the caret's byte after the edit.
+    callback clip-set-words(text: string, caret: int);
+    /// The Text tab's box selected some of a title's words (or none, when
+    /// anchor and cursor meet): the bytes either end of the selection.
+    callback clip-select-words(anchor: int, cursor: int);
+    /// The selected words back in the title's own look.
+    callback clip-reset-words();
+    callback clip-set-colour(field: ClipTextField, value: color);
+    /// A shape's colour; see ShapePanel.set-colour.
+    callback clip-shape-colour(which: int, value: color);
+    callback clip-commit();
+    /// The families a title can be set in: the bundled face, the user's
+    /// own fonts, then the machine's. See `Studio::font_families`.
+    in-out property <[string]> font-families;
+    /// The Text inspector's import button: font files picked from disk
+    /// join the user's own fonts, for good, and the title is set in the
+    /// first of them.
+    callback import-font();
+    /// The Text tab's "Use for new titles": the selected title's look
+    /// becomes the one new titles and captions start from.
+    callback text-style-default();
+
+    // The effect catalogue's shelves, published once, and the selected
+    // clip's two chains with a row per parameter. See PresetStack.
+    in-out property <[CatalogueEntryData]> catalogue-effects;
+    in-out property <[CatalogueEntryData]> catalogue-filters;
+    /// The looks made from tables - the user's imported LUTs - which the
+    /// Adjustments page lists and the Filters page does not.
+    in-out property <[CatalogueEntryData]> catalogue-luts;
+    /// The adjustment layer's card: the colour panel's package at work.
+    in-out property <image> adjustment-art;
+    in-out property <[CatalogueEntryData]> catalogue-audio;
+    /// Audio › Beats for the selected clip's file, its own and no other
+    /// file's: whether it has sound to listen to (the section shows);
+    /// whether its beats are asked for; the tempo heard ("131 BPM"), or in
+    /// its place a sentence (listening, or no beat found); and which beats
+    /// are marked (0 the zoom's choice, 1 every beat, 2 every second, 3
+    /// every bar). Marks are snapped to when the timeline snaps.
+    in-out property <bool> beats-shown;
+    in-out property <string> beats-tempo;
+    in-out property <string> beats-note;
+    in-out property <bool> beats-on;
+    in-out property <int> beats-marks;
+    callback beats-on-changed(on: bool);
+    callback beats-marks-changed(index: int);
+    callback beats-cut();
+    /// The Library's sound-effect shelf: `catalogue-audio` less the three
+    /// treatments, which live as switches under Basic > Treatments.
+    in-out property <[CatalogueEntryData]> catalogue-audio-library;
+    in-out property <[CatalogueEntryData]> catalogue-transitions;
+    in-out property <[string]> effect-groups;
+    in-out property <[string]> filter-groups;
+    in-out property <[string]> audio-groups;
+    in-out property <[string]> transition-groups;
+    in-out property <[AppliedEntryData]> applied-visual;
+    in-out property <[AppliedEntryData]> applied-audio;
+    in-out property <[AppliedParamData]> visual-params;
+    /// The selected transition's own knobs: the numbers, and the choices.
+    in-out property <[AppliedParamData]> transition-knobs;
+    in-out property <[TransitionChoiceData]> transition-choices;
+    in-out property <[AppliedParamData]> audio-params;
+    /// The Adjust tab: the colour package's knobs for the selected clip.
+    in-out property <[AppliedParamData]> adjust-params;
+    callback adjust-set(key: string, value: float);
+    /// The Adjust tab's wheels and curves, and the picture chain's, a
+    /// group a link: see `grading.slint`. A wheel's puck and master are set
+    /// as knobs, `<key>.x`, `<key>.y` and `<key>.m`; a curve's points by
+    /// these two, `entry` -1 for the Adjust tab's.
+    in-out property <[WheelData]> adjust-wheels;
+    in-out property <[CurveData]> adjust-curves;
+    in-out property <[WheelGroupData]> visual-wheels;
+    in-out property <[CurveGroupData]> visual-curves;
+    /// The picture chain's colour knobs, and one of them picked: RGBA
+    /// packed into the knob's number, see `Studio::chain_set_colour`.
+    in-out property <[ColourKnobData]> visual-colours;
+    callback chain-set-colour(index: int, key: string, value: color);
+    /// A colour knob's eyedropper pressed - armed, or put down - and its
+    /// way back to the colour its package finds by itself. While one is
+    /// armed the monitor takes the next press as the pick.
+    callback chain-pick-colour(index: int, key: string);
+    callback chain-auto-colour(index: int, key: string);
+    in-out property <bool> picking-colour;
+    /// The picture chain's choices, a row of segments each.
+    in-out property <[ChainChoiceData]> visual-choices;
+    callback curve-point(entry: int, key: string, point: int, x: float, y: float);
+    callback curve-remove(entry: int, key: string, point: int);
+
+    /// Something was just applied from the library: the inspector should
+    /// show it. The token changes with every application; the tab and
+    /// section say where the thing landed. An inspector that opens later
+    /// reads them too, so the first one up shows the effect.
+    in-out property <int> inspector-jump-token;
+    in-out property <string> inspector-jump-tab;
+    in-out property <string> inspector-jump-section;
+    /// `audio` picks the chain: the sound's, or the picture's. A parameter
+    /// change lands on the echo and `clip-commit` makes it a command, the
+    /// same as every other inspector control.
+    callback chain-add(audio: bool, id: string);
+    callback chain-toggle(audio: bool, index: int);
+    callback chain-move-by(audio: bool, index: int, delta: int);
+    callback chain-remove(audio: bool, index: int);
+    callback chain-set-param(audio: bool, index: int, key: string, value: float);
+
+    in-out property <[EffectData]> video-effects;
+    in-out property <[EffectData]> audio-effects;
+    in-out property <float> level;
+    in-out property <float> peak;
+    callback add-effect(audio: bool);
+    callback remove-effect(id: int);
+
+    // ── the monitor ──
+    in-out property <int> output-width;
+    in-out property <int> output-height;
+    in-out property <int> ratio-index;
+    in-out property <int> quality-index;
+    in-out property <bool> playing;
+    in-out property <bool> has-picture;
+    in-out property <string> preview-clip-name;
+    in-out property <float> preview-duration;
+    /// The playhead may sit past the end of the content; see Settings.
+    in-out property <bool> playhead-free;
+    /// The engine's composited frame at the playhead, or an empty image
+    /// while one is on its way. Set from Rust; see `Studio::request_preview`.
+    in-out property <image> preview-frame;
+    /// The timeline's canvas lets something show through (#456): the
+    /// monitor draws a checker under the frame, so what is clear reads as
+    /// clear rather than as the stage's black.
+    in-out property <bool> see-through;
+
+    callback play-toggled();
+    callback seek(seconds: float);
+    callback step-frames(frames: float);
+    callback ratio-changed(index: int);
+    callback quality-changed(index: int);
+
+    /// Every picture under the playhead, placed as the compositor places it.
+    /// The stage outlines the selected ones and lets them be moved, scaled
+    /// and turned in place; see StageOverlay in the preview pane.
+    in-out property <[StageItemData]> stage-items;
+    /// The snap lines live while a picture is being moved on the stage, and
+    /// empty otherwise. Rust decides what snapped; the pane only draws it.
+    in-out property <[StageGuideData]> stage-guides;
+    /// A press on the stage itself, in fractions of the frame. Rust decides
+    /// what it landed on — a picture starts a move, empty stage clears the
+    /// selection — the way `clip-pressed` does for the lanes.
+    callback stage-pressed(x: float, y: float, additive: bool);
+    /// A double-click on the stage, where `stage-pressed` is. On a title
+    /// Rust changes `words-edit-token`; on anything else it does nothing.
+    callback stage-double-pressed(x: float, y: float);
+    /// A title was double-clicked on the stage: the inspector turns to its
+    /// words and the field takes the caret, so the next key types into the
+    /// title. The token changes with every such double-click.
+    in-out property <int> words-edit-token;
+    /// A press on one of a selected box's grips: 0..3 are its corners,
+    /// clockwise from top-left, 4 is the rotation handle above it, and
+    /// 5..8 are the edges' midpoints, top, right, bottom, left.
+    callback stage-grip-pressed(id: string, grip: int, x: float, y: float);
+    /// The pointer moved with a stage gesture live. `snap` is shift: an axis
+    /// for a move, steps for a scale, fifteen degrees for a turn.
+    callback stage-dragged(x: float, y: float, snap: bool);
+    callback stage-released();
+
+    /// A custom cutout's brush, as the inspector set it: which of the four
+    /// tools, how wide as a fraction of the picture, and whether a press on
+    /// the stage paints at all rather than moving the picture.
+    in-out property <int> brush-tool;
+    in-out property <float> brush-size;
+    in-out property <bool> painting;
+    /// The stroke under the pointer, as path commands over a 1000 × 1000
+    /// viewbox of the stage; empty between strokes. The width is a fraction
+    /// of the stage's width; `erase` colours the line for a tool that takes
+    /// away.
+    in-out property <string> stroke-path;
+    in-out property <float> stroke-width;
+    in-out property <bool> stroke-erase;
+    /// The Remove background section's controls; see VideoPanel. `mode` is
+    /// 0 off, 1 automatic, 2 custom - the two screens are chain links.
+    callback cutout-mode(mode: int);
+    callback cutout-tool(index: int);
+    callback cutout-size(size: float);
+    callback cutout-painting(on: bool);
+    callback cutout-subject(index: int);
+    callback cutout-clear();
+    callback clip-enhance-set(on: bool);
+    /// The Enhance section's settings and its preview; see EnhancePanel.
+    /// `scale` is times larger, zero for Auto.
+    callback clip-enhance-scale(scale: float);
+    callback clip-enhance-strength(strength: float);
+    callback clip-enhance-preview();
+    callback clip-enhance-run();
+    /// The transition riding into the selected clip; see VideoPanel.
+    callback transition-remove();
+    callback transition-duration-set(seconds: float);
+    callback transition-param-set(key: string, value: float);
+
+    // ── the timeline ──
+    in-out property <[TimelineTabData]> timeline-tabs;
+    in-out property <int> timeline-current-tab;
+    in-out property <[TrackData]> tracks;
+    in-out property <[ClipData]> clips;
+    in-out property <TimelineTool> tool;
+    in-out property <bool> snap;
+    /// The playhead scrubs in steps: to the timeline's start, clip edges,
+    /// shown beats and the selected clip's keys when one is near, and to
+    /// the nearest step Settings chose - a frame, until it is changed -
+    /// everywhere else. A remembered preference, which Rust owns; the
+    /// toolbar's button flips it.
+    in-out property <bool> playhead-snap: true;
+    /// The magnetic timeline: a delete or a trim closes the gap it would
+    /// leave. A remembered preference, which Rust owns; the tray's button
+    /// and the Settings switch both show it.
+    in-out property <bool> magnetic;
+    /// Linkage: the other lanes follow an edit that closes up or opens
+    /// the main one. The active timeline's, which Rust owns.
+    in-out property <bool> linkage: true;
+    /// Hand tool: wheel and drag pan time instead of scrolling the stack.
+    in-out property <bool> pan-mode: false;
+    /// Trim follow: the playhead rides a clip edge while it is dragged. A
+    /// remembered preference, which Rust owns.
+    in-out property <bool> trim-follow;
+    /// The VU meters at the timeline's right edge. A remembered
+    /// preference, which Rust owns; the tray's meter button flips it.
+    in-out property <bool> meters-shown: true;
+    /// A click on a clip or an empty lane sends the playhead there. Off,
+    /// the ruler alone moves it. A remembered preference, which Rust owns;
+    /// its switch is in Settings.
+    in-out property <bool> click-moves-playhead: true;
+    /// The full-screen preview: the monitor has the whole window and the
+    /// window the whole screen. The seats say the same thing - there is
+    /// one, the monitor's - and this is for what is not a seat: the title
+    /// strip goes, and the monitor draws without its header. Rust owns it;
+    /// `shortcut("preview-full")` flips it.
+    in-out property <bool> preview-full;
+    /// The preview axis: the monitor shows the frame under the pointer as
+    /// it crosses the lanes, the playhead staying put. A remembered
+    /// preference, which Rust owns; `preview-axis-audio` is whether the
+    /// sound under the pointer plays too.
+    in-out property <bool> preview-axis: false;
+    in-out property <bool> preview-axis-audio;
+    in-out property <int> selected-count;
+    /// Whether the history has a step that way: what greys the tray's undo
+    /// and redo buttons. The Edit menu asks Rust the same question when it
+    /// opens; the tray cannot, so Rust publishes the answer.
+    in-out property <bool> can-undo;
+    in-out property <bool> can-redo;
+    in-out property <string> merge-blocked-because;
+    in-out property <string> merge-label;
+    /// What the selection offers the tray's sound and word tools: one clip
+    /// with sound for Captions to start on, one title for Speak to read.
+    /// Hints, not gates - both sheets open without them.
+    in-out property <bool> sound-selected;
+    in-out property <bool> title-selected;
+    /// And its picture verbs, freeze, reverse, mirror and rotate: a
+    /// picture on an unlocked lane to mirror or turn, one the playhead is
+    /// inside to freeze, and one video or sound clip to reverse while
+    /// none is being reversed.
+    in-out property <bool> picture-selected;
+    in-out property <bool> freezable;
+    in-out property <bool> reversible;
+    in-out property <float> playhead;
+    /// The selected clip's keys, as instants on the timeline: the ruler's
+    /// diamonds. Empty unless exactly one clip is selected.
+    in-out property <[float]> key-marks;
+    in-out property <float> frame-rate;
+    in-out property <float> scroll-left;
+    in-out property <float> seconds-per-pixel;
+    /// Where the cut ends, in seconds: how far the lanes can scroll to.
+    in-out property <float> duration-seconds;
+
+    callback tab-selected(index: int);
+    callback tab-renamed(index: int, name: string);
+    callback tab-close-requested(index: int);
+    callback tab-added();
+    callback tool-changed(tool: TimelineTool);
+    callback snap-changed(snap: bool);
+    callback playhead-snap-changed(on: bool);
+    callback magnetic-changed(on: bool);
+    callback linkage-changed(on: bool);
+    callback pan-changed(on: bool);
+    callback trim-follow-changed(on: bool);
+    callback meters-shown-changed(on: bool);
+    callback preview-axis-changed(on: bool);
+    callback preview-axis-audio-changed(on: bool);
+    /// The preview axis: the pointer is over the lanes at this instant,
+    /// and then it is not.
+    callback hovered(seconds: float);
+    callback hover-ended();
+    /// The tray's undo and redo buttons. The keyboard's ⌘Z goes through
+    /// the Edit menu instead (see App.app-menu-selected); both land on the
+    /// same two methods of the state.
+    callback undo();
+    callback redo();
+    callback split();
+    callback merge();
+    callback delete-selected();
+    /// The tray's tools for a clip's sound and words; each opens a sheet.
+    /// Taking a clip's sound off its picture, and putting it back, are rows
+    /// of the clip's own menu - see `clip-context`.
+    callback captions();
+    callback speak();
+    /// The tray's record button: opens the voiceover panel, closes it, or
+    /// stops the take it is running.
+    callback record-voiceover();
+    /// A voiceover take is under way: counting in, recording or paused.
+    in-out property <bool> recording;
+    /// Which of the tray's panels are up, so their buttons read as on.
+    in-out property <bool> captions-open;
+    /// Captions as the Library's Captions page shows them on a desk:
+    /// the same data and answers as the phone's sheet (see CaptionsForm).
+    in-out property <CaptionsSheetData> captions-sheet;
+    in-out property <[string]> caption-models;
+    in-out property <[string]> caption-languages;
+    /// Bumped when the library should turn to the Captions page:
+    /// the tray's Captions button, or Generate captions on a clip's menu.
+    in-out property <int> captions-jump-token;
+    /// The library's Captions page came into view, or went out of it.
+    callback captions-shown(shown: bool);
+    callback captions-voice-toggled(on: bool);
+    callback captions-source-changed(index: int);
+    callback captions-text-edited(text: string);
+    callback captions-model-changed(index: int);
+    callback captions-language-changed(index: int);
+    callback captions-split-changed(index: int);
+    callback captions-begin();
+    callback captions-cancel();
+    callback captions-import-srt();
+    callback captions-export-srt();
+    in-out property <bool> speech-open;
+    in-out property <bool> voiceover-open;
+    /// The microphone while the voiceover panel is open, as positions
+    /// along a meter, `0..1`: the peak (beside the tray's button too) and
+    /// the power. Set by a timer thirty times a second, not by a publish.
+    in-out property <float> record-level;
+    in-out property <float> record-rms;
+    /// A sample reached the top lately: the panel's clip light.
+    in-out property <bool> record-clipped;
+    /// The take's length so far, pauses left out: the panel's clock and
+    /// what its teleprompter scrolls by.
+    in-out property <float> record-seconds;
+    /// The microphone has given nothing but silence since it opened: a
+    /// system that keeps it from the app tends to hand over zeros.
+    in-out property <bool> record-silent;
+    callback add-track(bottom: bool);
+    callback zoom-to-fit(width: length);
+    callback zoom(factor: float, anchor-seconds: float);
+    /// The lanes are this wide on screen now, in logical pixels: what
+    /// decides which clips are worth publishing.
+    callback lanes-resized(width: float);
+    callback scrubbed(seconds: float);
+    /// A ruler diamond was dragged: every key at `from` moves to `to`.
+    callback key-mark-moved(from: float, to: float);
+    /// A ruler diamond was clicked: the Keyframes pane comes up if it is
+    /// not in the workspace (#490).
+    callback key-mark-opened();
+    callback clip-pressed(id: string, additive: bool, edge: int);
+    /// Save Video Frame As, from the picture's right-click menu: the
+    /// frame at the playhead, at the output's size, as a PNG.
+    callback save-frame();
+    /// The split tool pressed a clip: cut it at `seconds`.
+    callback clip-split(id: string, seconds: float);
+    /// A clip's volume line on the lanes dragged to `gain`, linear, 1
+    /// being unity: written to the clip as the inspector's knob would be.
+    callback clip-volume(id: string, gain: float);
+    /// A clip's fade knob on the lanes dragged: its fade in, or with `out`
+    /// its fade out, to `seconds`.
+    callback clip-fade(id: string, out: bool, seconds: float);
+    callback clip-dragged(seconds: float, pixels: length);
+    callback clip-released();
+    in-out property <[MenuItemData]> menu-items;
+    in-out property <length> menu-height;
+    in-out property <int> menu-token;
+    callback clip-context(id: string);
+    callback menu-selected(id: string);
+
+    callback band-selected(from-seconds: float, to-seconds: float,
+        from-y: length, to-y: length, additive: bool);
+    callback scrolled(seconds: float);
+
+    /// A library card dragged onto the lanes. See DropData in the timeline's
+    /// model: the ghost is Rust's answer to the hover, not the panel's guess.
+    in-out property <DropData> drop;
+    callback drag-hovered(payload: string, seconds: float, y: length);
+    callback dropped(payload: string, seconds: float, y: length);
+    callback track-flag-changed(index: int, visible: bool, muted: bool, locked: bool);
+    callback track-sized(index: int, size: TrackSize);
+    callback track-removed(index: int);
+    /// A tab dragged to a new place in the strip. `to` is counted with the
+    /// tab already out of its old slot, the way MoveTimeline counts.
+    callback tab-moved(from: int, to: int);
+
+    // ── the project's facts ──
+    //
+    // What the Details panel reads when nothing is selected. Strings rather
+    // than numbers where the panel would only format them: the panel is a
+    // readout, and Rust already knows how each fact is spelled.
+    in-out property <string> project-name;
+    in-out property <string> project-folder;
+    /// The active timeline's name: what the Details panel's frame, rate and
+    /// duration are facts about.
+    in-out property <string> timeline-name;
+    in-out property <string> project-output;
+    in-out property <string> project-rate;
+    in-out property <string> project-duration;
+    in-out property <int> count-media;
+    in-out property <int> count-tracks;
+    in-out property <int> count-clips;
+    /// What the project holds and this build cannot show, counted short
+    /// ("2 clips, 1 part"); empty when it shows everything.
+    in-out property <string> unread-count;
+    /// The same, as the sentence the open's notice said.
+    in-out property <string> unread-notice;
+    /// The panel's Modify button: open the project sheet.
+    callback modify-project();
+
+    /// A press landed on a pane's floor - a lane, the stage, the bin's
+    /// gutter, a clip. Whatever field had focus gives it up, the way a
+    /// browser's does when you click beside it. Answered by the window,
+    /// which owns the scope the focus falls back to; see App.blur.
+    callback blur();
+
+    /// A keyboard chord that names an edit rather than a view change. One
+    /// callback with a verb rather than one per key, so the window's key
+    /// table and the state's answer to it stay in one place each.
+    callback shortcut(action: string);
+
+    /// A key the window's own scope did not give to a field, handed over
+    /// raw: the text it would type and the modifiers held. Rust builds
+    /// the chord, resolves it against the keymap — which Settings ›
+    /// Shortcuts rebinds — dispatches it, and answers whether the key
+    /// was used. It is also the way a capture in that page receives its
+    /// key: the callback binds instead of dispatches while a row is
+    /// listening.
+    callback key-chord(text: string, shift: bool, alt: bool, control: bool, meta: bool, on-start: bool) -> bool;
+
+    /// The tray's three menu labels' shortcuts and the tooltips' own key
+    /// hints, as this platform writes them — kept by Rust from the same
+    /// keymap the window dispatches on, so a rebind moves the hint too.
+    in-out property <string> keys-undo;
+    in-out property <string> keys-redo;
+    in-out property <string> keys-split;
+    in-out property <string> keys-split-tool;
+    in-out property <string> keys-delete-left;
+    in-out property <string> keys-delete-right;
+    in-out property <string> keys-pan;
+    in-out property <string> keys-preview-axis;
+}

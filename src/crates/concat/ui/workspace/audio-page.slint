@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Jareer Abdullah
+
+import { I18n } from "../i18n.slint";
+import { Theme, Fmt, Glyph, Icon, Payload } from "../primitives/primitives.slint";
+import { Wave } from "../primitives/wave.slint";
+import { SourcePreview } from "source-preview.slint";
+import { Avatar, AvatarData } from "../primitives/avatar.slint";
+
+// The library's Audio page (#60): sounds of the user's own, kept across
+// projects. A sound is a row rather than a tile, the way every editor's
+// audio library lists them: what tells two sounds apart is a name and a
+// length, and a row gives both their room, with the envelope beside them.
+//
+// One global for the page's data and verbs, read by the desk's library
+// pane and the phone's sheet alike, so neither threads them through a
+// seat.
+
+/// One sound, as a row shows it.
+export struct SoundCardData {
+    /// Its card: the shelf, then the sound - `mine-…`. What a drag
+    /// carries and what every verb is given back.
+    id: string,
+    name: string,
+    /// seconds
+    duration: float,
+    /// The envelope as path commands in a 1x1 box, or empty.
+    wave: string,
+    /// A second line beside the length: a category, a licence.
+    detail: string,
+    /// "Remove from library" is offered: a sound of the user's own.
+    removable: bool,
+    /// On disk and ready to play or lay down. A sound that is not is
+    /// fetched on its first use.
+    ready: bool,
+    /// How far a fetch has got, `0..=1`, or below zero when none runs.
+    progress: float,
+}
+
+/// One voice on the Voices shelf: a built-in speaker, a saved clone, or
+/// a style.
+export struct VoiceCardData {
+    /// `builtin-<voice>`, `saved-<id>` or `style-<row>`: what a click
+    /// opens Text to speech on.
+    id: string,
+    name: string,
+    /// "American · female", "Your voice", the effects of a style.
+    detail: string,
+    avatar: AvatarData,
+    /// A saved clone, which can be deleted.
+    removable: bool,
+}
+
+export global Sounds {
+    /// The Voices shelf: the user's saved clones, the speakers of the
+    /// voice models on disk, and the styles.
+    in property <[VoiceCardData]> voices-saved;
+    in property <[VoiceCardData]> voices-builtin;
+    in property <[VoiceCardData]> styles;
+    /// A voice model is on disk, so the built-in voices can be heard.
+    in property <bool> voices-ready;
+    /// A voice clicked: Text to speech opens on it.
+    callback voice-open(id: string);
+    /// A saved voice deleted.
+    callback voice-remove(id: string);
+    /// The Import voice button: the system's picker, for a recording to
+    /// keep as a voice, and then the New voice sheet on it.
+    callback voice-import();
+
+    /// The Mine shelf: the user's own sounds, newest first.
+    in property <[SoundCardData]> mine;
+    /// Sounds are being copied in.
+    in property <bool> importing;
+    /// The Concat shelf: Concat's own sounds, narrowed to the category
+    /// picked, and where the shelf stands - 0 not asked for, 1 loading,
+    /// 2 listed, 3 coming soon (no list published yet), 4 unreachable.
+    in property <[SoundCardData]> concat;
+    in property <int> concat-state;
+    /// 0 All, then Whoosh, Impact, Riser, Ambience, Music.
+    in property <int> concat-category;
+    /// "Load Concat sounds", Refresh, Try again: the list fetched.
+    callback load-concat();
+    callback concat-category-changed(index: int);
+
+    /// The Import button: the system's picker, for sound files.
+    callback import();
+    /// A row clicked: play it, or pause it when it is the one playing.
+    callback preview(id: string);
+    /// A row's plus: onto the timeline at the playhead, on the first lane
+    /// with room.
+    callback add(id: string);
+    /// "Remove from library": the copy deleted.
+    callback remove(id: string);
+    /// A library pane turned to the page or away from it: a drop of sound
+    /// files on the window goes into the library while it is up.
+    callback shown(on: bool);
+}
+
+// A small square button on a row: the plus, the cross.
+component RowButton inherits Rectangle {
+    in property <Glyph> glyph;
+    in property <bool> danger;
+    in property <length> size: 22px;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: Theme.r-xs;
+    background: touch.has-hover ? (root.danger ? Theme.danger : Theme.accent) : Theme.field;
+
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        glyph: root.glyph;
+        size: root.size * 0.5;
+        tint: touch.has-hover ? Theme.on-accent : Theme.fg-muted;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One sound: a play button on the audio colour, the name and the length,
+// the envelope, and the plus. A click anywhere plays it; a drag lays it on
+// the lanes; the plus lays it at the playhead. A sound of the user's own
+// has a cross, under the pointer, that takes it out of the library.
+export component SoundRow inherits Rectangle {
+    in property <SoundCardData> item;
+
+    callback preview();
+    callback add();
+    callback remove();
+
+    property <bool> playing-row: SourcePreview.card == root.item.id && root.item.id != "";
+    property <bool> playing: root.playing-row && SourcePreview.playing;
+    property <string> payload: "sound:\{root.item.id}:\{root.item.name}";
+
+    height: 44px;
+    border-radius: Theme.r;
+    background: root.playing-row ? Theme.field-active
+        : card.has-hover ? Theme.field : Colors.transparent;
+    opacity: drag.dragging ? 0.45 : 1.0;
+
+    animate background { duration: 100ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+
+    drag := DragArea {
+        data: Payload.of(root.payload);
+        drag-image: Payload.preview(root.payload);
+        drag-image-offset-x: -8;
+        drag-image-offset-y: -4;
+        allow-copy: true;
+
+        card := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.preview(); }
+            double-clicked => { root.add(); }
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 8px;
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 32px;
+                        height: self.width;
+                        border-radius: Theme.r-sm;
+                        background: Theme.kind-audio-well;
+
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            glyph: root.playing ? Glyph.pause
+                                : !root.item.ready && root.item.progress < 0 && !card.has-hover ? Glyph.import
+                                : card.has-hover ? Glyph.play
+                                : Glyph.music;
+                            size: parent.width * 0.42;
+                            tint: Theme.kind-audio;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+
+                    Text {
+                        text: root.item.name;
+                        color: Theme.fg;
+                        font-size: Theme.fs-sm;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.item.detail == "" ? Fmt.short-duration(root.item.duration)
+                            : "\{Fmt.short-duration(root.item.duration)} · \{root.item.detail}";
+                        color: Theme.fg-dim;
+                        font-family: Theme.font-technical;
+                        font-size: Theme.fs-xs;
+                        overflow: elide;
+                    }
+                }
+
+                if root.item.wave != "": VerticalLayout {
+                    alignment: center;
+                    Wave {
+                        width: 64px;
+                        height: 22px;
+                        commands: root.item.wave;
+                        tint: root.playing-row ? Theme.kind-audio : Theme.kind-audio.with-alpha(0.6);
+                    }
+                }
+
+                if root.removable-shown: VerticalLayout {
+                    alignment: center;
+                    RowButton {
+                        glyph: Glyph.trash;
+                        danger: true;
+                        size: 22px;
+                        clicked => { root.remove(); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    RowButton {
+                        glyph: Glyph.plus;
+                        size: 22px;
+                        clicked => { root.add(); }
+                    }
+                }
+            }
+
+            // A download under way, as a line along its foot.
+            if root.item.progress >= 0: Rectangle {
+                x: 0;
+                y: parent.height - 2px;
+                width: parent.width * Math.clamp(root.item.progress, 0, 1);
+                height: 2px;
+                background: Theme.fg-muted;
+            }
+
+            // How far the one playing has got, as a line along its foot.
+            if root.playing-row: Rectangle {
+                x: 0;
+                y: parent.height - 2px;
+                width: parent.width * Math.clamp(SourcePreview.progress, 0, 1);
+                height: 2px;
+                background: Theme.accent;
+            }
+        }
+    }
+
+    /// The cross is shown under the pointer on a desk, where a permanent
+    /// one on every row is a list's worth of invitations to lose a sound.
+    property <bool> removable-shown: root.item.removable && card.has-hover;
+}
+
+// The rows of a shelf, one under another.
+export component SoundList inherits VerticalLayout {
+    in property <[SoundCardData]> items;
+    /// A row's sound went onto the timeline: a phone's sheet goes down.
+    callback added(id: string);
+
+    spacing: 2px;
+
+    for entry in root.items: SoundRow {
+        item: entry;
+        preview => { Sounds.preview(entry.id); }
+        add => {
+            Sounds.add(entry.id);
+            root.added(entry.id);
+        }
+        remove => { Sounds.remove(entry.id); }
+    }
+}
+
+// One voice: who it is, in a circle - a picture, or a letter in a colour -
+// its name, and a line under it. A click opens Text to speech on it; a
+// saved voice of the user's own has a bin, under the pointer.
+export component VoiceRow inherits Rectangle {
+    in property <VoiceCardData> item;
+
+    callback open();
+    callback remove();
+
+    height: 44px;
+    border-radius: Theme.r;
+    background: card.has-hover ? Theme.field : Colors.transparent;
+
+    animate background { duration: 100ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+
+    card := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            spacing: 8px;
+
+            VerticalLayout {
+                alignment: center;
+                Avatar {
+                    data: root.item.avatar;
+                    size: 32px;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+
+                Text {
+                    text: root.item.name;
+                    color: Theme.fg;
+                    font-size: Theme.fs-sm;
+                    overflow: elide;
+                }
+                if root.item.detail != "": Text {
+                    text: root.item.detail;
+                    color: Theme.fg-dim;
+                    font-size: Theme.fs-xs;
+                    overflow: elide;
+                }
+            }
+
+            if root.item.removable && card.has-hover: VerticalLayout {
+                alignment: center;
+                RowButton {
+                    glyph: Glyph.trash;
+                    danger: true;
+                    size: 22px;
+                    clicked => { root.remove(); }
+                }
+            }
+        }
+    }
+}
+
+// A heading over a run of rows on the Voices shelf.
+component ShelfHeading inherits Text {
+    color: Theme.fg-muted;
+    font-size: Theme.fs-sm;
+    font-weight: Theme.weight-title;
+}
+
+// The Voices shelf: the user's own voices, then the built-in ones, or the
+// styles. Opening one is a click; on a phone the sheet goes down with it.
+//
+// The children go at the head of the user's own, under its heading: the
+// Import voice button, which is each shell's own - the desk's dashed drop
+// zone, the phone's button the width of its sheet - as Import sounds is.
+// `@children` cannot sit inside a conditional, so a caller shows its
+// button only while the shelf is the voices.
+export component VoiceList inherits VerticalLayout {
+    /// The Styles shelf rather than the voices.
+    in property <bool> styles;
+    callback opened(id: string);
+
+    spacing: 2px;
+
+    if !root.styles: ShelfHeading { text: I18n.t("voices.yours"); }
+    @children
+    if !root.styles && Sounds.voices-saved.length == 0: Text {
+        text: I18n.t("voices.noneSavedYet");
+        color: Theme.fg-muted;
+        font-size: Theme.fs-prose;
+        wrap: word-wrap;
+    }
+    if !root.styles: VerticalLayout {
+        spacing: 2px;
+        for entry in Sounds.voices-saved: VoiceRow {
+            item: entry;
+            open => {
+                Sounds.voice-open(entry.id);
+                root.opened(entry.id);
+            }
+            remove => { Sounds.voice-remove(entry.id); }
+        }
+    }
+    if !root.styles: Rectangle { height: 8px; }
+    if !root.styles: ShelfHeading { text: I18n.t("voices.builtIn"); }
+    if !root.styles && !Sounds.voices-ready: Text {
+        text: I18n.t("voices.noModel");
+        color: Theme.fg-muted;
+        font-size: Theme.fs-prose;
+        wrap: word-wrap;
+    }
+    if !root.styles: VerticalLayout {
+        spacing: 2px;
+        for entry in Sounds.voices-builtin: VoiceRow {
+            item: entry;
+            open => {
+                Sounds.voice-open(entry.id);
+                root.opened(entry.id);
+            }
+        }
+    }
+
+    if root.styles: Text {
+        text: I18n.t("voices.stylesHint");
+        color: Theme.fg-muted;
+        font-size: Theme.fs-prose;
+        wrap: word-wrap;
+    }
+    if root.styles: VerticalLayout {
+        spacing: 2px;
+        for entry in Sounds.styles: VoiceRow {
+            item: entry;
+            open => {
+                Sounds.voice-open(entry.id);
+                root.opened(entry.id);
+            }
+        }
+    }
+}
