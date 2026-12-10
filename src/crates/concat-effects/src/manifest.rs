@@ -177,6 +177,19 @@ pub struct Meta {
     /// A sentence for the tooltip.
     #[serde(default)]
     pub description: String,
+    /// Optional automatic tracking target (e.g. `track = "face"`). When set,
+    /// applying the effect from the library runs the tracker if the clip does
+    /// not yet have tracked masks and binds the effect to those masks.
+    #[serde(default)]
+    pub track: Option<TrackTarget>,
+}
+
+/// Optional automatic tracking target declared in `[effect]`.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackTarget {
+    /// Detect and track faces on the clip and bind the effect per face mask.
+    Face,
 }
 
 fn one() -> u32 {

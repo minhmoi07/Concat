@@ -72,6 +72,11 @@ struct Frame {
     /// stack, a synthesized ground - carry zero here always, which reads
     /// as "just started" forever; a look that only loops is unaffected.
     clip_time: f32,
+    /// Active mask clockwise rotation in radians (`0.0` when unmasked or upright).
+    mask_rotation: f32,
+    /// Active mask bounds in 0..1 layer UV space: `(center_x, center_y, width, height)`.
+    /// Defaults to `(0.5, 0.5, 1.0, 1.0)` when the pass is unmasked.
+    mask_rect: vec4<f32>,
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -82,6 +87,22 @@ struct Frame {
 @group(2) @binding(1) var lut_sampler: sampler;
 @group(3) @binding(0) var reveal_texture: texture_2d<f32>;
 @group(3) @binding(1) var reveal_sampler: sampler;
+
+/// Normalized local coordinates inside `frame.mask_rect`, rotated with
+/// `frame.mask_rotation`: `(0, 0)` at the mask's centre, `(-1, -1)` to
+/// `(1, 1)` at its rotated bounding box. Falls back to the whole layer
+/// when the effect has no mask.
+fn mask_uv(uv: vec2<f32>) -> vec2<f32> {
+    let delta_px = (uv - frame.mask_rect.xy) * frame.size;
+    let c = cos(frame.mask_rotation);
+    let s = sin(frame.mask_rotation);
+    let rot_px = vec2<f32>(
+        delta_px.x * c + delta_px.y * s,
+        -delta_px.x * s + delta_px.y * c,
+    );
+    let half_px = max(frame.mask_rect.zw * frame.size * 0.5, vec2<f32>(1e-4));
+    return rot_px / half_px;
+}
 
 /// A title's per-word reveal order at `uv`, 0..1 - the word painted there,
 /// 0 for the first and 1 for the last, and 0 wherever no word was. A

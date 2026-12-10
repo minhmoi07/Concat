@@ -100,25 +100,48 @@ impl Studio {
         // frame only, as the layer it would be: over every track, the
         // whole way along, at full strength. The timeline is as it was.
         if let Some(filter_id) = self.audition.clone() {
-            let effects = vec![concat_effects::AppliedFilter::new(filter_id)];
-            let track = clips
-                .iter()
-                .map(|flat| flat.track)
-                .max()
-                .map_or(0, |top| top + 1);
-            own.get_or_insert_with(|| (*clips).clone())
-                .push(concat_export::ExportClip {
-                    muted: true,
-                    volume: 0.0,
-                    effects,
-                    has_audio: Some(false),
-                    ..concat_export::ExportClip::blank(
-                        concat_export::ClipKind::Layer,
-                        0.0,
-                        f64::from(self.duration()).max(1.0),
-                        track,
-                    )
-                });
+            if face_mosaic::is_face_tracked_package(&filter_id) {
+                if let Some((lane_index, start, mask_indices)) = self.face_audition_target()
+                    && let Some(flat) =
+                        own.get_or_insert_with(|| (*clips).clone())
+                            .iter_mut()
+                            .find(|flat| {
+                                flat.track == lane_index
+                                    && matches!(
+                                        flat.kind,
+                                        concat_export::ClipKind::Video
+                                            | concat_export::ClipKind::Image
+                                    )
+                                    && (flat.start - start).abs() < 1e-6
+                            })
+                {
+                    for mask_idx in mask_indices {
+                        let mut applied = concat_effects::AppliedFilter::new(filter_id.clone());
+                        applied.mask = Some(mask_idx);
+                        flat.effects.push(applied);
+                    }
+                }
+            } else {
+                let effects = vec![concat_effects::AppliedFilter::new(filter_id)];
+                let track = clips
+                    .iter()
+                    .map(|flat| flat.track)
+                    .max()
+                    .map_or(0, |top| top + 1);
+                own.get_or_insert_with(|| (*clips).clone())
+                    .push(concat_export::ExportClip {
+                        muted: true,
+                        volume: 0.0,
+                        effects,
+                        has_audio: Some(false),
+                        ..concat_export::ExportClip::blank(
+                            concat_export::ClipKind::Layer,
+                            0.0,
+                            f64::from(self.duration()).max(1.0),
+                            track,
+                        )
+                    });
+            }
         }
         // While the brushes are out, the clip being painted is drawn with
         // its cutout tinted over the whole picture rather than cut, so a

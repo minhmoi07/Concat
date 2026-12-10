@@ -942,10 +942,9 @@ impl ShaderForge {
         }
         let frame = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("concat pass frame"),
-            // size(vec2), time, intensity, clip_time, padded to Frame's own
-            // 16-byte alignment (OpenGL ES's, see concat-effects' Frame):
-            // 20 bytes rounds to 32.
-            size: 32,
+            // size(vec2), time, intensity, clip_time, 12B pad, mask_rect(vec4):
+            // 48 bytes, multiple of 16 for OpenGL ES / wgpu uniform alignment.
+            size: 48,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -4098,13 +4097,21 @@ impl WgpuCompositor {
                 let shader = &self.shaders[&pass.key];
                 let lut_group = &self.luts[&lut_id];
                 let reveal_group = &self.reveals[&reveal_id];
-                let frame_block: [f32; 6] = [
+                let mrect = crate::effect_mask::mask_rect(width, height, pass.mask.as_ref());
+                let mrot = crate::effect_mask::mask_rotation(pass.mask.as_ref());
+                let frame_block: [f32; 12] = [
                     width as f32,
                     height as f32,
                     time,
                     pass.intensity,
                     time - clip_start,
+                    mrot,
                     0.0,
+                    0.0,
+                    mrect[0],
+                    mrect[1],
+                    mrect[2],
+                    mrect[3],
                 ];
                 let frame_bytes: Vec<u8> =
                     frame_block.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -4218,13 +4225,21 @@ impl WgpuCompositor {
         // Every pass of the package reads the same frame block: the layer's
         // size - what a knob in pixels is measured against - whatever the
         // size of the picture it draws.
-        let frame_block: [f32; 6] = [
+        let mrect = crate::effect_mask::mask_rect(width, height, pass.mask.as_ref());
+        let mrot = crate::effect_mask::mask_rotation(pass.mask.as_ref());
+        let frame_block: [f32; 12] = [
             width as f32,
             height as f32,
             time,
             pass.intensity,
             clip_time,
+            mrot,
             0.0,
+            0.0,
+            mrect[0],
+            mrect[1],
+            mrect[2],
+            mrect[3],
         ];
         let frame_bytes: Vec<u8> = frame_block.iter().flat_map(|v| v.to_le_bytes()).collect();
         self.queue.write_buffer(&shader.frame, 0, &frame_bytes);

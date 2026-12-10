@@ -23,7 +23,7 @@ pub mod yunet;
 pub use model::{FaceModelSpec, YUNET_MODEL, installed, model_file};
 pub use tracker::{
     ClipMaskGeometry, FACE_MASK_PREFIX, FaceSelectionMode, FaceTrack, FaceTracker, TrackConfig,
-    TrackSample, build_face_masks,
+    TrackSample, build_face_masks, face_roll_deg,
 };
 #[cfg(feature = "infer")]
 pub use yunet::FaceDetector;
@@ -134,6 +134,14 @@ impl FaceBox {
                 my = 1.0 - my;
             }
             *dst = [mx, my];
+        }
+
+        if flip_h ^ flip_v {
+            // An improper reflection swaps anatomical left/right in viewer
+            // space; keeping viewer-left at index 0/3 preserves roll angle
+            // sign across all flip combinations.
+            landmarks.swap(0, 1);
+            landmarks.swap(3, 4);
         }
 
         Some(FaceBox {

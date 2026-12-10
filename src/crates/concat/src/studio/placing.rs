@@ -183,6 +183,11 @@ impl Studio {
             self.add_title(Some(lane), start, len, &plan.media)
         } else if plan.kind == ClipKind::Shape {
             self.add_shape(Some(lane), start, len, &plan.media, &plan.label)
+        } else if matches!(plan.kind, ClipKind::Filter | ClipKind::Effect)
+            && face_mosaic::is_face_tracked_package(&plan.media)
+        {
+            self.apply_face_tracked_effect_at(&plan.media, Some(f64::from(plan.start)));
+            return;
         } else if matches!(
             plan.kind,
             ClipKind::Filter | ClipKind::Effect | ClipKind::Adjustment | ClipKind::SoundLayer
@@ -250,6 +255,11 @@ impl Studio {
             self.add_title(None, start, len, &plan.media)
         } else if plan.kind == ClipKind::Shape {
             self.add_shape(None, start, len, &plan.media, &plan.label)
+        } else if matches!(plan.kind, ClipKind::Filter | ClipKind::Effect)
+            && face_mosaic::is_face_tracked_package(&plan.media)
+        {
+            self.apply_face_tracked_effect_at(&plan.media, Some(seconds));
+            return;
         } else if matches!(
             plan.kind,
             ClipKind::Filter | ClipKind::Effect | ClipKind::Adjustment | ClipKind::SoundLayer
@@ -412,6 +422,14 @@ impl Studio {
         if self.session.is_none() {
             return;
         }
+        if face_mosaic::is_face_tracked_package(id) && self.face_audition_target().is_none() {
+            self.end_audition();
+            self.notify(
+                "Double-click or press + to detect faces and apply this effect",
+                false,
+            );
+            return;
+        }
         let same = self.audition.as_deref() == Some(id);
         if !same && self.audition.is_none() {
             self.notify(&t("studio.showingLookOverPicture"), false);
@@ -435,6 +453,10 @@ impl Studio {
     /// now being on the timeline to see.
     pub fn place_filter_layer(&mut self, id: &str, label: &str) {
         self.audition = None;
+        if face_mosaic::is_face_tracked_package(id) {
+            self.apply_face_tracked_effect_at(id, Some(f64::from(self.playhead.max(0.0))));
+            return;
+        }
         self.place_at_playhead(&format!("filter:{id}:{label}"));
     }
 
@@ -476,6 +498,10 @@ impl Studio {
         }
         if !video && first == Kind::Image {
             self.notify(&t("studio.stillHasNoSound"), true);
+            return;
+        }
+        if video && face_mosaic::is_face_tracked_package(id) {
+            self.apply_face_tracked_effect(id);
             return;
         }
         let mut commands: Vec<Command> = ids

@@ -59,6 +59,30 @@ fn is_auto_face_mask(mask: &Mask) -> bool {
     mask.name.starts_with(FACE_MASK_PREFIX)
 }
 
+fn is_riding_shape_mask(mask: &Mask) -> bool {
+    matches!(
+        &mask.source,
+        MaskSource::Shape { shape, .. } if !matches!(shape, MaskShape::Unknown(_))
+    ) && !matches!(mask.mode, concat_doc::model::MaskMode::Unknown(_))
+}
+
+fn auto_face_mask_indices(clip: &Item) -> Vec<usize> {
+    clip.masks
+        .iter()
+        .filter_map(Entry::known)
+        .filter(|m| is_riding_shape_mask(m))
+        .enumerate()
+        .filter_map(|(idx, m)| is_auto_face_mask(m).then_some(idx))
+        .collect()
+}
+
+/// Returns `true` when `package_id` declares `track = "face"` in `effect.toml`.
+pub(crate) fn is_face_tracked_package(package_id: &str) -> bool {
+    concat_effects::Catalogue::builtin()
+        .get(package_id)
+        .is_some_and(|pkg| pkg.manifest.effect.track == Some(concat_effects::TrackTarget::Face))
+}
+
 fn placeholder_effect_id(n: u64) -> EffectId {
     format!("fx{}", n.max(1))
         .parse()
@@ -137,6 +161,47 @@ impl Studio {
         matches!(kind, Kind::Video | Kind::Image).then_some((id, item_id, clip))
     }
 
+    /// Returns the selected visual clip, or — when nothing is selected — the
+    /// topmost visible `Video`/`Image` clip covering `at_seconds`.
+    fn face_target_or_at(&self, at_seconds: Option<f64>) -> Option<(String, ItemId, &Item)> {
+        if let Some(selected) = self.face_mosaic_target() {
+            return Some(selected);
+        }
+        let at = at_seconds?;
+        for lane_id in doc_view::lanes(self.doc()).into_iter().rev() {
+            if doc_view::lane(self.doc(), lane_id).is_some_and(|lane| !lane.visible) {
+                continue;
+            }
+            for (item_id, clip) in doc_view::on_lane(self.doc(), lane_id) {
+                if !matches!(self.kind(clip), Kind::Video | Kind::Image) {
+                    continue;
+                }
+                let start = doc_view::start_s(clip);
+                let end = doc_view::end_s(clip);
+                if at >= start - 1e-6 && at <= end + 1e-6 {
+                    return Some((item_id.to_string(), item_id, clip));
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns `(lane_index, clip_start_secs, auto_face_mask_indices)` for the
+    /// active visual clip when it already carries YuNet `Auto Face` masks.
+    /// Used so single-click audition previews of `track = "face"` effects stay
+    /// constrained strictly inside the detected face masks.
+    pub(crate) fn face_audition_target(&self) -> Option<(usize, f64, Vec<usize>)> {
+        let (_, _, clip) = self.face_target_or_at(Some(f64::from(self.preview_time().max(0.0))))?;
+        let mask_indices = auto_face_mask_indices(clip);
+        if mask_indices.is_empty() {
+            return None;
+        }
+        let lane_index = doc_view::lanes(self.doc())
+            .iter()
+            .position(|lane| *lane == clip.lane)?;
+        Some((lane_index, doc_view::start_s(clip), mask_indices))
+    }
+
     /// Publishes current Auto Face Mosaic state to the `FaceMosaic` global.
     pub fn publish_face_mosaic(&self, app: &App) {
         let fm = app.global::<FaceMosaic>();
@@ -167,8 +232,99 @@ impl Studio {
         });
     }
 
-    /// Starts background face detection and tracking for the selected clip.
+    /// Applies a face-tracked effect package (`track = "face"` in `effect.toml`)
+    /// to the selected clip (or the topmost visual clip at `at_seconds` when
+    /// none is selected). Reuses existing `Auto Face` masks immediately when
+    /// present; otherwise runs YuNet face tracking in the background and binds
+    /// the effect once detection finishes.
+    pub fn apply_face_tracked_effect(&mut self, package_id: &str) {
+        self.apply_face_tracked_effect_at(package_id, Some(f64::from(self.playhead.max(0.0))));
+    }
+
+    /// [`Self::apply_face_tracked_effect`] with an explicit timeline fallback
+    /// instant `at_seconds` (for double-click, `+`, or drag-and-drop).
+    pub fn apply_face_tracked_effect_at(&mut self, package_id: &str, at_seconds: Option<f64>) {
+        self.audition = None;
+        let Some((clip_id, item_id, clip)) = self.face_target_or_at(at_seconds) else {
+            self.notify("Select a video or image clip first", true);
+            return;
+        };
+        let existing_face_masks: Vec<MaskId> = clip
+            .masks
+            .iter()
+            .filter_map(Entry::known)
+            .filter(|m| is_auto_face_mask(m))
+            .map(|m| m.id)
+            .collect();
+        let needs_select = self.face_mosaic_target().is_none();
+        let existing_effects = if existing_face_masks.is_empty() {
+            None
+        } else {
+            let face_mask_set: HashSet<MaskId> = existing_face_masks.iter().copied().collect();
+            Some(
+                clip.effects
+                    .iter()
+                    .filter_map(Entry::known)
+                    .filter(|e| {
+                        !(e.package == package_id
+                            && e.mask.is_some_and(|mid| face_mask_set.contains(&mid)))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        };
+        if needs_select {
+            self.selection = vec![clip_id];
+        }
+        let Some(mut effects) = existing_effects else {
+            self.face_mosaic_detect_for(package_id);
+            return;
+        };
+
+        let count = existing_face_masks.len();
+        for (idx, mask_id) in existing_face_masks.into_iter().enumerate() {
+            let mut effect = Effect::new(placeholder_effect_id(900_001 + idx as u64), package_id);
+            effect.mask = Some(mask_id);
+            if package_id == "concat.pixelate" {
+                effect.params.insert(
+                    "size".to_owned(),
+                    Animated::fixed(Some(self.face_mosaic.block_size.clamp(2.0, 64.0))),
+                );
+            }
+            effects.push(effect);
+        }
+
+        self.apply(Command::UpdateClip {
+            item: item_id,
+            patch: ItemPatch {
+                effects: Some(effects),
+                ..ItemPatch::default()
+            },
+        });
+        self.request_preview();
+        self.inspector_jump = (self.inspector_jump.0 + 1, "Effects", "Effects");
+        let label = concat_effects::Catalogue::builtin()
+            .get(package_id)
+            .map(|pkg| pkg.manifest.effect.name.clone())
+            .unwrap_or_else(|| package_id.to_owned());
+        self.notify(
+            &format!(
+                "Applied {label} to {count} {}",
+                if count == 1 { "face" } else { "faces" }
+            ),
+            false,
+        );
+    }
+
+    /// Starts background face detection and tracking for the selected clip,
+    /// binding `concat.pixelate` to each detected face.
     pub fn face_mosaic_detect(&mut self) {
+        self.face_mosaic_detect_for("concat.pixelate");
+    }
+
+    /// Starts background face detection and tracking for the selected clip and
+    /// binds `package_id` to each detected face mask.
+    fn face_mosaic_detect_for(&mut self, package_id: &str) {
         if self.face_mosaic.busy || self.host.face_mosaic.is_busy() {
             return;
         }
@@ -180,6 +336,7 @@ impl Studio {
             self.notify("Selected clip has no media file", true);
             return;
         };
+        let package_id = package_id.to_owned();
         let still = self.kind(clip) == Kind::Image;
         let media_size = media
             .size
@@ -246,6 +403,7 @@ impl Studio {
                 (
                     clip_id,
                     item_id,
+                    package_id,
                     still,
                     clip_offset,
                     clip_len,
@@ -264,6 +422,7 @@ impl Studio {
              (
                 clip_id,
                 item_id,
+                package_id,
                 still,
                 clip_offset,
                 clip_len,
@@ -282,6 +441,7 @@ impl Studio {
                     Ok(done) => studio.apply_face_mosaic_result(
                         &clip_id,
                         item_id,
+                        &package_id,
                         still,
                         clip_offset,
                         clip_len,
@@ -294,10 +454,10 @@ impl Studio {
                         done,
                     ),
                     Err(Halt::Cancelled) => {
-                        studio.notify("Auto Face Mosaic cancelled", false);
+                        studio.notify("Face tracking cancelled", false);
                     }
                     Err(Halt::Failed(error)) => {
-                        studio.notify(&format!("Auto Face Mosaic failed: {error}"), true);
+                        studio.notify(&format!("Face tracking failed: {error}"), true);
                     }
                 }
             },
@@ -308,6 +468,7 @@ impl Studio {
         &mut self,
         clip_id: &str,
         item_id: ItemId,
+        package_id: &str,
         still: bool,
         clip_offset: Tick,
         clip_len: TickLen,
@@ -371,15 +532,14 @@ impl Studio {
         let new_masks = build_face_masks(&result.tracks, &geom, 900_001);
         let count = new_masks.len();
         for (idx, mask) in new_masks.into_iter().enumerate() {
-            let mut effect = Effect::new(
-                placeholder_effect_id(900_001 + idx as u64),
-                "concat.pixelate",
-            );
+            let mut effect = Effect::new(placeholder_effect_id(900_001 + idx as u64), package_id);
             effect.mask = Some(mask.id);
-            effect.params.insert(
-                "size".to_owned(),
-                Animated::fixed(Some(block_size.clamp(2.0, 64.0))),
-            );
+            if package_id == "concat.pixelate" {
+                effect.params.insert(
+                    "size".to_owned(),
+                    Animated::fixed(Some(block_size.clamp(2.0, 64.0))),
+                );
+            }
             masks.push(mask);
             effects.push(effect);
         }
@@ -393,9 +553,16 @@ impl Studio {
             },
         });
         self.request_preview();
+        if package_id != "concat.pixelate" {
+            self.inspector_jump = (self.inspector_jump.0 + 1, "Effects", "Effects");
+        }
+        let label = concat_effects::Catalogue::builtin()
+            .get(package_id)
+            .map(|pkg| pkg.manifest.effect.name.clone())
+            .unwrap_or_else(|| package_id.to_owned());
         self.notify(
             &format!(
-                "Applied mosaic to {count} {}",
+                "Applied {label} to {count} {}",
                 if count == 1 { "face" } else { "faces" }
             ),
             false,

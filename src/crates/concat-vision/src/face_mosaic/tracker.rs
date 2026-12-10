@@ -313,6 +313,30 @@ pub struct ClipMaskGeometry {
     pub sample_step_secs: f64,
 }
 
+/// Computes clockwise face roll angle in degrees from YuNet's two eye
+/// landmarks (`landmarks[0]` = viewer-left eye, `landmarks[1]` = viewer-right
+/// eye) in pixel space of a `pic_w` × `pic_h` picture.
+///
+/// Returns `0.0` when the landmarks are degenerate/coincident.
+pub fn face_roll_deg(landmarks: &[[f32; 2]; 5], pic_w: f64, pic_h: f64) -> f64 {
+    let w = pic_w.max(1.0);
+    let h = pic_h.max(1.0);
+    let dx = f64::from(landmarks[1][0] - landmarks[0][0]) * w;
+    let dy = f64::from(landmarks[1][1] - landmarks[0][1]) * h;
+    if !dx.is_finite() || !dy.is_finite() || dx.hypot(dy) < 1e-3 * w.min(h).max(1.0) {
+        return 0.0;
+    }
+    dy.atan2(dx).to_degrees()
+}
+
+fn wrap_deg(deg: f64) -> f64 {
+    let mut d = (deg + 180.0).rem_euclid(360.0) - 180.0;
+    if d <= -180.0 {
+        d += 360.0;
+    }
+    d
+}
+
 /// Converts tracked face trajectories into `concat_doc::model::Mask` items
 /// (`MaskMode::None`) ready to be linked by `Effect.mask`.
 ///
@@ -362,16 +386,17 @@ pub fn build_face_masks(
             .expect("valid placeholder mask id");
         let name = format!("{FACE_MASK_PREFIX}{}", idx + 1);
 
-        let map_sample = |s: &TrackSample| -> [f64; 4] {
+        let map_sample = |s: &TrackSample, rot_deg: f64| -> [f64; 5] {
             let x = (s.cx - 0.5).clamp(-1.0, 1.0);
             let y = (s.cy - 0.5).clamp(-1.0, 1.0);
             let w = (s.width * pad * scale_x).clamp(0.01, 4.0);
             let h = (s.height * pad * scale_y).clamp(0.01, 4.0);
-            [x, y, w, h]
+            [x, y, w, h, rot_deg]
         };
 
         if geom.still || track.samples.len() == 1 && is_full_clip(track, geom) {
-            let [x, y, w, h] = map_sample(first);
+            let rot = face_roll_deg(&first.landmarks, pic_w, pic_h);
+            let [x, y, w, h, rot] = map_sample(first, rot);
             masks.push(Mask {
                 id: placeholder_id,
                 name,
@@ -386,7 +411,7 @@ pub fn build_face_masks(
                 x: Animated::fixed(x),
                 y: Animated::fixed(y),
                 scale: Animated::fixed(1.0),
-                rotation: Animated::fixed(0.0),
+                rotation: Animated::fixed(rot),
                 feather: Animated::fixed(feather),
                 expand: Animated::fixed(0.0),
                 opacity: Animated::fixed(1.0),
@@ -395,11 +420,29 @@ pub fn build_face_masks(
             continue;
         }
 
-        // Convert track samples to strictly increasing ticks.
+        // Convert track samples to strictly increasing ticks, with deadzone +
+        // unwrapped EMA smoothing on roll angle so head tilts stay steady.
         let mut timed: Vec<TimedBox> = Vec::with_capacity(track.samples.len());
+        let mut smooth_rot: Option<f64> = None;
         for s in &track.samples {
             let tick = to_tick(s.time_secs);
-            let rect = map_sample(s);
+            let raw_rot = face_roll_deg(&s.landmarks, pic_w, pic_h);
+            let rot = match smooth_rot {
+                None => raw_rot,
+                Some(_) if s.cut => raw_rot,
+                Some(prev) => {
+                    let diff = wrap_deg(raw_rot - prev);
+                    if diff.abs() <= 1.5 {
+                        prev
+                    } else {
+                        let boost = (diff.abs() / 18.0).clamp(0.0, 1.0) * 0.45;
+                        let alpha = (0.40 + boost).clamp(0.1, 1.0);
+                        prev + alpha * diff
+                    }
+                }
+            };
+            smooth_rot = Some(rot);
+            let rect = map_sample(s, rot);
             if let Some(last) = timed.last_mut()
                 && last.tick == tick
             {
@@ -467,6 +510,7 @@ pub fn build_face_masks(
         let y = build_channel(&timed, 1, 0.0015, clip_start);
         let w = build_channel(&timed, 2, 0.002, clip_start);
         let h = build_channel(&timed, 3, 0.002, clip_start);
+        let rotation = build_channel(&timed, 4, 0.75, clip_start);
 
         masks.push(Mask {
             id: placeholder_id,
@@ -482,7 +526,7 @@ pub fn build_face_masks(
             x,
             y,
             scale: Animated::fixed(1.0),
-            rotation: Animated::fixed(0.0),
+            rotation,
             feather: Animated::fixed(feather),
             expand: Animated::fixed(0.0),
             opacity,
@@ -501,7 +545,7 @@ fn is_full_clip(track: &FaceTrack, geom: &ClipMaskGeometry) -> bool {
 
 struct TimedBox {
     tick: Tick,
-    rect: [f64; 4],
+    rect: [f64; 5],
     cut: bool,
 }
 
@@ -741,5 +785,61 @@ mod tests {
         // After flip_h, [0.0..0.2] mirrors to [0.8..1.0].
         assert!((mapped.x - 0.8).abs() < 1e-4, "x={}", mapped.x);
         assert!((mapped.width - 0.2).abs() < 1e-4, "w={}", mapped.width);
+    }
+
+    #[test]
+    fn roll_angle_tracks_tilted_eyes_across_aspect_ratios_and_flips() {
+        // Portrait 1000x2000 image with head tilted +30° clockwise:
+        // pixel delta (dx = 100 * cos 30°, dy = 100 * sin 30°).
+        let (pic_w, pic_h) = (1000.0_f64, 2000.0_f64);
+        let rad = 30.0_f64.to_radians();
+        let dx_uv = (100.0 * rad.cos() / pic_w) as f32;
+        let dy_uv = (100.0 * rad.sin() / pic_h) as f32;
+        let mut face = box_at(0.5, 0.4, 0.2, 0.15);
+        face.landmarks[0] = [0.5 - dx_uv * 0.5, 0.4 - dy_uv * 0.5];
+        face.landmarks[1] = [0.5 + dx_uv * 0.5, 0.4 + dy_uv * 0.5];
+
+        let roll = face_roll_deg(&face.landmarks, pic_w, pic_h);
+        assert!((roll - 30.0).abs() < 0.1, "expected +30°, got {roll}");
+
+        // Horizontal flip mirrors +30° clockwise into -30° counter-clockwise.
+        let flipped = face
+            .map_through_crop_flip([0.0; 4], true, false)
+            .expect("visible");
+        let flipped_roll = face_roll_deg(&flipped.landmarks, pic_w, pic_h);
+        assert!(
+            (flipped_roll + 30.0).abs() < 0.1,
+            "expected -30° after flip_h, got {flipped_roll}"
+        );
+
+        // Still image mask inherits exact roll into `mask.rotation`.
+        let track = FaceTrack {
+            id: 1,
+            samples: vec![TrackSample {
+                time_secs: 0.0,
+                cx: 0.5,
+                cy: 0.4,
+                width: 0.2,
+                height: 0.15,
+                landmarks: face.landmarks,
+                score: 0.95,
+                cut: false,
+            }],
+        };
+        let geom = ClipMaskGeometry {
+            picture_width: pic_w,
+            picture_height: pic_h,
+            padding: 0.18,
+            feather: 0.04,
+            shape: MaskShape::Circle,
+            still: true,
+            clip_offset: Tick::ZERO,
+            clip_len: TickLen::new(5 * TICKS_PER_SECOND).unwrap(),
+            source_start_secs: 0.0,
+            speed: 1.0,
+            sample_step_secs: 0.1,
+        };
+        let masks = build_face_masks(&[track], &geom, 100);
+        assert!((masks[0].rotation.value - 30.0).abs() < 0.1);
     }
 }
