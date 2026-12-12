@@ -49,6 +49,8 @@ pub struct MaskAt {
     /// The factor the box is drawn at, which a drag of its size divides
     /// back out before it writes the mask's own width and height.
     pub scale: f64,
+    /// Auto Face jaw taper.
+    pub taper: f64,
 }
 
 impl MaskAt {
@@ -69,6 +71,7 @@ impl MaskAt {
             feather: value(MaskNumber::Feather),
             invert: mask.invert,
             scale,
+            taper: mask.residual.face_value("faceTaper", 0.).clamp(0., 0.8),
         })
     }
 
@@ -261,6 +264,28 @@ impl MaskFrame {
         (self.short * 0.08).max(12.0)
     }
 
+    fn jaw(&self, y: f64) -> f64 {
+        let smooth = |lo: f64, hi: f64| {
+            let t = ((y - lo) / (hi - lo)).clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        };
+        1. + self.mask.taper * (smooth(-0.4, 0.35) - 0.55 * smooth(0.35, 1.))
+    }
+
+    /// Hit-test the rotated mask body in output pixels.
+    pub fn contains_face(&self, point: (f64, f64)) -> bool {
+        let (x, y) = self.local(point);
+        let (w, h) = self.half();
+        let x = x * self.jaw(y / h.max(1e-6));
+        let u = self.mask.engine().uniform(1., 1., 0.);
+        mask::distance(
+            u.a[0],
+            [(x / self.short) as f32, (y / self.short) as f32],
+            [u.b[2], u.b[3]],
+            u.a[3],
+        ) <= 0.
+    }
+
     /// The grips, in frame pixels, in [`MaskGrip`] order from `Move`.
     pub fn grips(&self) -> [(f64, f64); 6] {
         let (hw, hh) = self.half();
@@ -283,6 +308,28 @@ impl MaskFrame {
             at.0 / self.frame.0 * 1000.0,
             at.1 / self.frame.1 * 1000.0
         )
+    }
+
+    /// Project the original eye, nose and mouth landmarks through the
+    /// picture transform, even when its face mask has been moved manually.
+    pub fn landmarks(&self, points: &[[f32; 2]; 5]) -> String {
+        let mut path = String::new();
+        let (sin, cos) = self.picture_turn.sin_cos();
+        for &[u, v] in points {
+            let x = (f64::from(u) - 0.5) * self.size.0;
+            let y = (f64::from(v) - 0.5) * self.size.1;
+            let px = self.picture.0 + x * cos - y * sin;
+            let py = self.picture.1 + x * sin + y * cos;
+            let r = self.frame.0.min(self.frame.1) * 0.005;
+            path.push_str(&format!(
+                "M {} L {} M {} L {} ",
+                self.path_point((px - r, py)),
+                self.path_point((px + r, py)),
+                self.path_point((px, py - r)),
+                self.path_point((px, py + r))
+            ));
+        }
+        path
     }
 
     /// The mask's outline as path commands on the overlay's thousand-unit
@@ -352,7 +399,10 @@ impl MaskFrame {
                     }
                 }
                 let r = (inner + outer) / 2.0 * self.short;
-                (cos * r, sin * r)
+                (
+                    cos * r / self.jaw(sin * r / (self.short * f64::from(half[1]))),
+                    sin * r,
+                )
             })
             .collect()
     }

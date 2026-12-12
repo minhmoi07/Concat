@@ -37,6 +37,8 @@ pub struct AppliedFilter {
     /// Optional index into the clip's flattened `masks` list: when set, this
     /// effect applies only inside that mask, leaving pixels outside untouched.
     pub mask: Option<usize>,
+    /// Blend strength within the mask, independent of shader parameters.
+    pub mask_mix: f64,
 }
 
 impl AppliedFilter {
@@ -48,6 +50,7 @@ impl AppliedFilter {
             enabled: true,
             keys: BTreeMap::new(),
             mask: None,
+            mask_mix: 1.0,
         }
     }
 

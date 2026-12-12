@@ -268,6 +268,8 @@ pub struct StackedMask {
     /// How far its edge is moved out, in the picture's shorter side; in
     /// when negative. The feather stays centred on the moved edge.
     pub expand: f64,
+    /// Jaw narrowing on a tracked effect mask, zero for regular masks.
+    pub face_taper: f64,
 }
 
 impl StackedMask {
@@ -278,6 +280,7 @@ impl StackedMask {
             mode: MaskMode::Add,
             opacity: 1.0,
             expand: 0.0,
+            face_taper: 0.0,
         }
     }
 }

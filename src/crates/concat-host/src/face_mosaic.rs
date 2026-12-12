@@ -40,6 +40,8 @@ pub struct FaceMosaicRequest {
     pub source_duration: f64,
     /// Sampling frame rate for video clips (default [`DEFAULT_SAMPLE_FPS`]).
     pub sample_fps: u32,
+    /// Use the native frame rate when sampling every frame.
+    pub native_rate: Option<(u32, u32)>,
     /// Clip crop `[left, top, right, bottom]` fractions removed before masking.
     pub crop: [f64; 4],
     /// Clip horizontal mirror flag.
@@ -194,15 +196,26 @@ impl FaceMosaicService {
             });
         }
 
-        let fps = request.sample_fps.clamp(1, 30);
-        let step = 1.0 / f64::from(fps);
+        let (num, den) = if request.sample_fps == 0 {
+            request
+                .native_rate
+                .filter(|(n, d)| *n > 0 && *d > 0)
+                .ok_or("Missing video frame rate. Choose a scan rate above zero.")?
+        } else {
+            (request.sample_fps.min(60), 1)
+        };
+        let fps = f64::from(num) / f64::from(den);
+        let step = 1.0 / fps;
         let start_secs = request.source_start.max(0.0);
         let duration_secs = request.source_duration.max(step);
-        let total_frames = ((duration_secs * f64::from(fps)).ceil() as u64).max(1);
+        let total_frames = ((duration_secs * fps).ceil() as u64).max(1);
 
         let mut options = DecodeOptions::default()
             .starting_at(Rational::approximate(start_secs).unwrap_or(Rational::ZERO))
-            .at_rate(FrameRate::new(Rational::new(i64::from(fps), 1)))
+            .at_rate(FrameRate::new(Rational::new(
+                i64::from(num),
+                i64::from(den),
+            )))
             .limited_to(total_frames);
         if let Some((w, h)) = decode_dims {
             options = options.scaled_to(w, h);

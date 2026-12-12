@@ -81,6 +81,7 @@ mod tests {
             enabled: true,
             keys: Default::default(),
             mask: None,
+            mask_mix: 1.0,
         }
     }
 

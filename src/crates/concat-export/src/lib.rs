@@ -2853,7 +2853,9 @@ fn passes_at(
             if let Some(mask_index) = applied.mask
                 && let Some(riding) = engine_clip.and_then(|c| c.masks.get(mask_index))
             {
-                pass.mask = Some(concat_core::EffectMask::Shape(riding.at(at)));
+                let mut shape = riding.at(at);
+                shape.opacity *= applied.mask_mix;
+                pass.mask = Some(concat_core::EffectMask::Shape(shape));
             }
             Some(pass)
         })

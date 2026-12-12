@@ -515,7 +515,8 @@ pub fn link_of(effect: &Effect, share: impl Fn(Tick) -> f64) -> AppliedFilter {
     AppliedFilter {
         id: effect.package.clone(),
         params: values(effect),
-        enabled: effect.enabled,
+        mask_mix: effect.residual.face_value("faceMix", 1.0).clamp(0.0, 1.0),
+        enabled: effect.enabled && effect.residual.face_value("faceBypass", 0.0) == 0.0,
         keys: effect
             .params
             .iter()
@@ -629,6 +630,7 @@ fn riding(item: &Item, mask: &Mask) -> Option<RidingMask> {
             mode,
             opacity: mask.opacity.value,
             expand: mask.expand.value,
+            face_taper: mask.residual.face_value("faceTaper", 0.0).clamp(0.0, 0.8),
         },
         scale: mask.scale.value,
         tracks: MaskTracks {

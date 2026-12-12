@@ -7,176 +7,314 @@ import { Button, Progress } from "../primitives/modal.slint";
 import { SegmentedControl } from "../primitives/segmented-control.slint";
 import { Note, Param, ParamFormat } from "controls.slint";
 
-/// Global bridge between `FaceMosaicSection` and Rust (`studio/face_mosaic.rs`).
-/// Kept in its own file with plain English strings to avoid touching upstream
-/// `editor.slint` or `locales/*.json` during rebases.
+import { CustomEffects } from "../workspace/custom-effects.slint";
+
+export struct FaceTile { package: string, title: string, art: image, count: int }
+export struct FaceLayer { index: int, title: string, active: bool, mix: float, size: float, pixel: bool }
+
 export global FaceMosaic {
-    in property <bool> busy: false;
-    in property <bool> fetching: false;
-    in property <float> progress: 0;
-    in property <int> face-count: 0;
-
-    /// 0 = All faces, 1 = Largest face only.
-    in-out property <int> mode: 0;
-    /// Mosaic tile size in pixels (2..64).
-    in-out property <float> block-size: 16;
-    /// Extra box padding fraction (0..0.6 -> 0%..60%).
-    in-out property <float> padding: 0.18;
-    /// Mask edge feather fraction (0..0.5 -> 0%..50%).
-    in-out property <float> feather: 0.04;
-    /// 0 = Ellipse, 1 = Rectangle.
-    in-out property <int> shape: 0;
-
+    in property <bool> busy;
+    in property <bool> fetching;
+    in property <float> progress;
+    in property <int> face-count;
+    in property <bool> video;
+    in property <bool> guides;
+    in property <bool> bypassed;
+    in property <bool> dirty;
+    in property <[FaceTile]> tiles;
+    in property <[FaceLayer]> layers;
+    in-out property <int> mode;
+    in-out property <int> shape;
+    in-out property <float> padding;
+    in-out property <float> feather;
+    in-out property <float> width-scale;
+    in-out property <float> height-scale;
+    in-out property <float> angle;
+    in-out property <float> taper;
+    in-out property <float> score;
+    in-out property <float> nms;
+    in-out property <float> smooth;
+    in-out property <float> fps;
     callback detect();
     callback cancel();
     callback clear();
     callback set-mode(mode: int);
-    callback set-block-size(size: float);
-    callback set-padding(padding: float);
-    callback set-feather(feather: float);
-    callback set-shape(shape: int);
+    callback adjust(key: string, amount: float);
+    callback add(id: string);
+    callback edit-layer(index: int, operation: string, amount: float);
 }
 
-/// Collapsible inspector section for Auto Face Mosaic on video and image clips.
+component Actions inherits HorizontalLayout {
+    padding-left: Theme.pad;
+    padding-right: Theme.pad;
+    spacing: 6px;
+    @children
+}
+
+component FacePercent inherits Param {
+    minimum: 0;
+    maximum: 1;
+    step: 0.01;
+    fmt: ParamFormat.fraction;
+    unit: "%";
+    unit-scale: 100;
+}
+
+component Gallery inherits Rectangle {
+    property <int> columns: self.width > 370px ? 3 : 2;
+    property <length> tile-width: (self.width - Theme.pad * 2 + 6px) / root.columns - 6px;
+    height: Math.ceil(FaceMosaic.tiles.length / root.columns) * 54px;
+    horizontal-stretch: 1;
+    for tile[i] in FaceMosaic.tiles: Rectangle {
+        x: Theme.pad + Math.mod(i,root.columns) * (root.tile-width + 6px);
+        y: Math.floor(i / root.columns) * 54px;
+        width: root.tile-width;
+        height: 48px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: tile.count > 0 ? Theme.accent : Theme.line;
+        background: touch.has-hover ? Theme.field-hover : Theme.field;
+        HorizontalLayout {
+            padding: 5px;
+            spacing: 6px;
+            thumb := Rectangle {
+                width: 32px;
+                border-radius: 4px;
+                clip: true;
+                background: tile.package == "concat.face-black-box" ? #000 : #34363d;
+                if tile.art.width > 0: Image { source: tile.art; image-fit: cover; }
+                if tile.art.width == 0: Text {
+                    text: tile.package == "concat.face-black-box" ? "■" : tile.package == "concat.face-darken" ? "◐" : "+";
+                    color: white; font-size: 18px; horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+            Text {
+                text: tile.title;
+                color: Theme.fg;
+                font-size: Theme.fs;
+                wrap: word-wrap;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                min-width: 0px;
+            }
+            if tile.count > 0: Text {
+                text: "×\{tile.count}";
+                color: Theme.accent;
+                font-size: Theme.fs-sm;
+                vertical-alignment: center;
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { FaceMosaic.add(tile.package); }
+        }
+    }
+}
+
+component Layer inherits VerticalLayout {
+    in property <FaceLayer> entry;
+    property <bool> expanded: false;
+    spacing: 6px;
+    Actions {
+        Button {
+            label: root.entry.active ? "On" : "Off";
+            primary: root.entry.active;
+            clicked => { FaceMosaic.edit-layer(root.entry.index,"toggle",0); }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: fold.has-hover ? Theme.field-hover : transparent;
+            Text {
+                text: (root.expanded ? "▾  " : "▸  ") + root.entry.title;
+                color: Theme.fg; font-size: Theme.fs; overflow: elide; vertical-alignment: center;
+            }
+            fold := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.expanded = !root.expanded; }
+            }
+        }
+        Button {
+            label: "Remove"; ghost: true;
+            clicked => { FaceMosaic.edit-layer(root.entry.index,"remove",0); }
+        }
+    }
+    if root.expanded: FacePercent {
+        label: "Opacity";
+        value: root.entry.mix;
+        default-value: 1;
+        changed(v) => { FaceMosaic.edit-layer(root.entry.index,"mix",v); }
+    }
+    if root.expanded && root.entry.size > 0: Param {
+        label: root.entry.pixel ? "Pixel size" : "Blur radius";
+        value: root.entry.size;
+        minimum: root.entry.pixel ? 2 : 1; maximum: root.entry.pixel ? 256 : 50;
+        default-value: root.entry.pixel ? 16 : 10;
+        fmt: ParamFormat.steps;
+        unit: "px";
+        changed(v) => { FaceMosaic.edit-layer(root.entry.index,"size",v); }
+    }
+}
+
 export component FaceMosaicSection inherits Section {
+    property <int> tab: 0;
     header := SectionHeader {
-        title: "Auto Face Mosaic";
+        title: "Face Effects";
         collapsible: true;
         open: false;
-        summary: FaceMosaic.busy
-            ? (FaceMosaic.fetching
-                ? "Downloading..."
-                : "\{Math.round(FaceMosaic.progress * 100)}%")
-            : FaceMosaic.face-count > 0
-                ? "\{FaceMosaic.face-count} \{FaceMosaic.face-count == 1 ? "face" : "faces"}"
-                : "Off";
+        summary: FaceMosaic.busy ? "\{Math.round(FaceMosaic.progress * 100)}%"
+            : FaceMosaic.face-count > 0 ? "\{FaceMosaic.face-count} tracked" : "YuNet";
     }
-
-    if header.open: SectionBody {
+    if header.open && !FaceMosaic.busy: SectionBody {
         Row {
             label: "Target";
             SegmentedControl {
-                options: ["All faces", "Largest face only"];
+                options: ["All faces", "Largest"];
                 current: FaceMosaic.mode;
-                enabled: !FaceMosaic.busy;
                 changed(index) => { FaceMosaic.set-mode(index); }
             }
         }
-
-        Row {
-            label: "Shape";
-            SegmentedControl {
-                options: ["Ellipse", "Rectangle"];
-                current: FaceMosaic.shape;
-                changed(index) => { FaceMosaic.set-shape(index); }
-            }
-        }
-
-        Param {
-            label: "Pixel Size";
-            value <=> FaceMosaic.block-size;
-            minimum: 2;
-            maximum: 64;
-            step: 1;
-            default-value: 16;
-            fmt: ParamFormat.steps;
-            unit: "px";
-            changed(v) => { FaceMosaic.set-block-size(v); }
-        }
-
-        Param {
-            label: "Padding";
-            value <=> FaceMosaic.padding;
-            minimum: 0;
-            maximum: 0.6;
-            step: 0.01;
-            default-value: 0.18;
-            fmt: ParamFormat.fraction;
-            unit: "%";
-            unit-scale: 100;
-            changed(v) => { FaceMosaic.set-padding(v); }
-        }
-
-        Param {
-            label: "Feather";
-            value <=> FaceMosaic.feather;
-            minimum: 0;
-            maximum: 0.5;
-            step: 0.01;
-            default-value: 0.04;
-            fmt: ParamFormat.fraction;
-            unit: "%";
-            unit-scale: 100;
-            changed(v) => { FaceMosaic.set-feather(v); }
-        }
-
-        if !FaceMosaic.busy: HorizontalLayout {
-            padding-left: Theme.pad;
-            padding-right: Theme.pad;
-            padding-top: 4px;
-            padding-bottom: 4px;
-            spacing: 6px;
-
+        Actions {
             Button {
-                label: "Detect & Mosaic Faces";
-                primary: true;
-                block: true;
-                horizontal-stretch: 1;
-                clicked => { FaceMosaic.detect(); }
+                label: FaceMosaic.face-count > 0 ? "Scan again" : "Detect & pixelate";
+                primary: FaceMosaic.face-count == 0 || FaceMosaic.dirty;
+                block: true; clicked => { FaceMosaic.detect(); }
             }
-
             if FaceMosaic.face-count > 0: Button {
-                label: "Clear";
-                danger: true;
-                clicked => { FaceMosaic.clear(); }
+                label: "Clear faces"; danger: true; clicked => { FaceMosaic.clear(); }
             }
         }
-
-        if FaceMosaic.busy: VerticalLayout {
-            padding-left: Theme.pad;
-            padding-right: Theme.pad;
-            padding-top: 4px;
-            padding-bottom: 4px;
-            spacing: 6px;
-
-            HorizontalLayout {
-                Text {
-                    horizontal-stretch: 1;
-                    text: FaceMosaic.fetching
-                        ? "Downloading YuNet face model..."
-                        : "Scanning frames...";
-                    color: Theme.fg;
-                    font-size: Theme.fs;
-                    vertical-alignment: center;
-                }
-
-                Text {
-                    text: "\{Math.floor(bar.shown * 100)}%";
-                    color: Theme.fg-muted;
-                    font-family: Theme.font-technical;
-                    font-size: Theme.fs;
-                    vertical-alignment: center;
+        if FaceMosaic.dirty && FaceMosaic.face-count > 0: Note { text: "Scan again to apply tracking changes."; }
+        if FaceMosaic.face-count > 0: Actions {
+            Button { label: FaceMosaic.guides ? "Hide guides" : "Show guides"; block: true; clicked => { FaceMosaic.adjust("guides",0); } }
+            Button { label: "Reset position"; block: true; clicked => { FaceMosaic.adjust("position",0); } }
+        }
+        Actions {
+            SegmentedControl {
+                options: ["Effects","Shape","Tracking"];
+                current: root.tab;
+                changed(index) => { root.tab = index; }
+            }
+        }
+        if root.tab == 0: VerticalLayout {
+            spacing: Theme.gap;
+            Note { text: FaceMosaic.face-count > 0 ? "Drag a face in the preview to move its effects." : "Choose an effect to scan and apply it in one step."; }
+            Gallery { }
+            Actions {
+                Button { label: "Import…"; block: true; clicked => { CustomEffects.import-packages(); } }
+                if FaceMosaic.layers.length > 0: Button {
+                    label: "All controls"; block: true;
+                    clicked => { FaceMosaic.edit-layer(-1,"details",0); }
                 }
             }
-
-            HorizontalLayout {
-                spacing: 6px;
-
-                bar := Progress {
-                    value: FaceMosaic.progress;
-                    live: true;
-                    horizontal-stretch: 1;
-                }
-
+            if FaceMosaic.layers.length > 0: Actions {
                 Button {
-                    label: "Cancel";
-                    clicked => { FaceMosaic.cancel(); }
+                    label: FaceMosaic.bypassed ? "Enable face effects" : "Disable face effects";
+                    primary: FaceMosaic.bypassed; block: true;
+                    clicked => { FaceMosaic.edit-layer(-1,"bypass",0); }
                 }
             }
+            for layer in FaceMosaic.layers: Layer { entry: layer; }
+            if FaceMosaic.face-count > 0: Actions {
+                Button { label: "Save preset"; block: true; clicked => { FaceMosaic.edit-layer(-1,"save",0); } }
+                Button { label: "Use preset"; block: true; clicked => { FaceMosaic.edit-layer(-1,"load",0); } }
+            }
+            if FaceMosaic.face-count > 1: Note { text: "A preset copies face 1’s settings to all faces."; }
         }
-
-        if !FaceMosaic.busy && FaceMosaic.face-count > 0: Note {
-            text: "Mosaic active on \{FaceMosaic.face-count} \{FaceMosaic.face-count == 1 ? "face" : "faces"}. Fine-tune keyframes in Mask.";
+        if root.tab == 1: VerticalLayout {
+            spacing: Theme.gap;
+            Row {
+                label: "Shape";
+                SegmentedControl {
+                    options: ["Oval","Box"];
+                    current: FaceMosaic.shape;
+                    changed(index) => { FaceMosaic.adjust("shape",index); }
+                }
+            }
+            FacePercent {
+                label: "Padding";
+                value <=> FaceMosaic.padding;
+                default-value: 0.18;
+                maximum: 1.5;
+                changed(v) => { FaceMosaic.adjust("padding",v); }
+            }
+            FacePercent {
+                label: "Width";
+                value <=> FaceMosaic.width-scale;
+                default-value: 1;
+                minimum: 0.5; maximum: 1.5;
+                changed(v) => { FaceMosaic.adjust("width",v); }
+            }
+            FacePercent {
+                label: "Height";
+                value <=> FaceMosaic.height-scale;
+                default-value: 1;
+                minimum: 0.5; maximum: 1.5;
+                changed(v) => { FaceMosaic.adjust("height",v); }
+            }
+            Param {
+                label: "Extra tilt";
+                value <=> FaceMosaic.angle;
+                default-value: 0;
+                minimum: -45; maximum: 45; fmt: ParamFormat.degrees; unit: "°";
+                changed(v) => { FaceMosaic.adjust("angle",v); }
+            }
+            FacePercent {
+                label: "Jaw taper";
+                value <=> FaceMosaic.taper;
+                default-value: 0;
+                maximum: 0.8;
+                changed(v) => { FaceMosaic.adjust("taper",v); }
+            }
+            FacePercent {
+                label: "Soft edge";
+                value <=> FaceMosaic.feather;
+                default-value: 0.04;
+                maximum: 0.5;
+                changed(v) => { FaceMosaic.adjust("feather",v); }
+            }
+            Actions { Button { label: "Reset shape"; block: true; clicked => { FaceMosaic.adjust("reset",0); } } }
+        }
+        if root.tab == 2: VerticalLayout {
+            spacing: Theme.gap;
+            Note { text: "Lower confidence to find more faces. Lower responsiveness for smoother motion."; }
+            FacePercent {
+                label: "Min. confidence";
+                value <=> FaceMosaic.score;
+                default-value: 0.6;
+                maximum: 0.95;
+                changed(v) => { FaceMosaic.adjust("score",v); }
+            }
+            FacePercent {
+                label: "Overlap (NMS)";
+                value <=> FaceMosaic.nms;
+                default-value: 0.3;
+                maximum: 0.9;
+                changed(v) => { FaceMosaic.adjust("nms",v); }
+            }
+            if FaceMosaic.video: FacePercent {
+                label: "Responsiveness";
+                value <=> FaceMosaic.smooth;
+                default-value: 0.45;
+                minimum: 0.05;
+                changed(v) => { FaceMosaic.adjust("smooth",v); }
+            }
+            if FaceMosaic.video: Param {
+                label: "Scan rate";
+                value <=> FaceMosaic.fps;
+                default-value: 10;
+                minimum: 0; maximum: 60; fmt: ParamFormat.steps; unit: "fps";
+                changed(v) => { FaceMosaic.adjust("fps",v); }
+            }
+            if FaceMosaic.video: Note { text: "Set scan rate to 0 for the source frame rate."; }
+            Actions { Button { label: "Reset tracking"; block: true; clicked => { FaceMosaic.adjust("defaults",0); } } }
+        }
+    }
+    if header.open && FaceMosaic.busy: SectionBody {
+        Note { text: FaceMosaic.fetching ? "Downloading YuNet…" : "Tracking faces…"; }
+        Actions {
+            Progress { value: FaceMosaic.progress; live: true; horizontal-stretch: 1; }
+            Button { label: "Cancel"; clicked => { FaceMosaic.cancel(); } }
         }
     }
 }

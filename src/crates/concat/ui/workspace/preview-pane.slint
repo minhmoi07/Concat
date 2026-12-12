@@ -476,6 +476,13 @@ component MaskItem inherits Rectangle {
 
     background: transparent;
 
+    if root.item.face-points != "": Path {
+        width: root.width; height: root.height;
+        viewbox-width: 1000; viewbox-height: 1000;
+        commands: root.item.face-points;
+        stroke: #ff6058;
+        stroke-width: 2px;
+    }
     // A dark line under a light one, so the outline reads over any picture.
     Path {
         x: 0;

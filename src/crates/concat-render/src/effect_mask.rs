@@ -60,7 +60,22 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VsOut {
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let base = textureSampleLevel(from_texture, from_sampler, in.uv, 0.0);
     let treated = textureSampleLevel(to_texture, to_sampler, in.uv, 0.0);
-    let coverage = mask_coverage_grown(params.a, params.b, params.c, in.uv, params.d.y);
+    var coverage = mask_coverage_grown(params.a, params.b, params.c, in.uv, params.d.y);
+    if (params.d.z > 0.0) {
+        // Apply taper only to the coverage. Artwork stays in the original
+        // rotated mask coordinates, so eyes and mouths do not warp.
+        let a = params.a;
+        let b = params.b;
+        let c = params.c;
+        let delta = (in.uv - vec2<f32>(0.5) - b.xy) * c.zw;
+        let local = vec2<f32>(dot(delta, c.xy), dot(delta, vec2<f32>(-c.y,c.x)));
+        let y = local.y / b.w;
+        let jaw = smoothstep(-0.4, 0.35, y) - 0.55 * smoothstep(0.35, 1.0, y);
+        let p = vec2<f32>(local.x * (1.0 + params.d.z * jaw), local.y);
+        let dist = mask_distance(a.x,p,b.zw,a.w) - params.d.y;
+        let inside = 1.0 - smoothstep(-a.z * 0.5, a.z * 0.5, dist);
+        coverage = select(inside,1.0-inside,a.y > 0.5);
+    }
     let weight = clamp(coverage * params.d.x, 0.0, 1.0);
     return mix(base, treated, weight);
 }
@@ -153,7 +168,12 @@ pub(crate) fn pack_shape_params(width: u32, height: u32, stacked: &StackedMask) 
     } else {
         0.0
     };
-    let d = [opacity, expand, 0.0f32, 0.0f32];
+    let d = [
+        opacity,
+        expand,
+        stacked.face_taper.clamp(0.0, 0.8) as f32,
+        0.0f32,
+    ];
     let mut bytes = Vec::with_capacity(64);
     for vec in [packed.a, packed.b, packed.c, d] {
         for value in vec {
@@ -224,6 +244,7 @@ mod tests {
             mode: MaskMode::None,
             opacity,
             expand: 0.0,
+            face_taper: 0.0,
         })
     }
 
@@ -336,6 +357,7 @@ mod tests {
             mode: MaskMode::None,
             opacity: 1.0,
             expand: 0.0,
+            face_taper: 0.0,
         });
         let r = mask_rect(1920, 1080, Some(&mask));
         assert!((r[0] - 0.25).abs() < 1e-5);
@@ -403,6 +425,7 @@ fn effect(uv: vec2<f32>) -> vec4<f32> {
             mode: MaskMode::None,
             opacity: 1.0,
             expand: 0.0,
+            face_taper: 0.0,
         }));
 
         let frame = Arc::new(Frame::black(64, 64));
@@ -486,6 +509,7 @@ fn effect(uv: vec2<f32>) -> vec4<f32> {
             mode: MaskMode::None,
             opacity: 1.0,
             expand: 0.0,
+            face_taper: 0.0,
         }));
 
         let frame = Arc::new(Frame::black(64, 128));

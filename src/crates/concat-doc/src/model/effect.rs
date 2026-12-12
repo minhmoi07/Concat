@@ -174,3 +174,29 @@ impl Mask {
         }
     }
 }
+
+impl Residual {
+    /// Optional face controls use numeric extension fields so older projects
+    /// keep their appearance and older readers round-trip the adjustments.
+    pub fn face_value(&self, key: &str, fallback: f64) -> f64 {
+        self.fields
+            .iter()
+            .find(|(name, _)| name == key)
+            .and_then(|(_, raw)| raw.as_str().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(fallback)
+    }
+
+    /// Writes a finite face control without changing unrelated extensions.
+    pub fn set_face_value(&mut self, key: &str, value: f64) {
+        if !value.is_finite() {
+            return;
+        }
+        let raw = Raw(value.to_string());
+        if let Some((_, field)) = self.fields.iter_mut().find(|(name, _)| name == key) {
+            *field = raw;
+        } else {
+            self.fields.push((key.to_owned(), raw));
+        }
+    }
+}

@@ -19,6 +19,11 @@ use concat_vision::face_mosaic::{
 };
 
 use super::*;
+mod region;
+mod stack;
+use concat_vision::face_mosaic::FaceTrack;
+use region::Region;
+pub(super) use region::move_face;
 
 /// UI state owned by [`Studio`] for the Auto Face Mosaic section.
 pub struct FaceMosaicState {
@@ -30,14 +35,14 @@ pub struct FaceMosaicState {
     pub progress: f32,
     /// All faces vs. largest face only.
     pub mode: FaceSelectionMode,
-    /// Pixelate tile size in pixels (`2..=64`).
-    pub block_size: f64,
-    /// Padding fraction added around each face box (`0..=0.6`).
-    pub padding: f64,
-    /// Mask edge feather (`0..=0.5`).
-    pub feather: f64,
-    /// Shape (`MaskShape::Circle` for ellipse, `MaskShape::Rectangle` for box).
-    pub shape: MaskShape,
+    region: Region,
+    config: TrackConfig,
+    fps: u32,
+    dirty: bool,
+    pub(super) guides: bool,
+    pub(super) landmarks: HashMap<MaskId, (Tick, f64, f64, FaceTrack)>,
+    layers: Rc<VecModel<FaceLayer>>,
+    tiles: Rc<VecModel<FaceTile>>,
 }
 
 impl Default for FaceMosaicState {
@@ -47,15 +52,19 @@ impl Default for FaceMosaicState {
             fetching: false,
             progress: 0.0,
             mode: FaceSelectionMode::All,
-            block_size: 16.0,
-            padding: 0.18,
-            feather: 0.04,
-            shape: MaskShape::Circle,
+            region: Region::default(),
+            config: TrackConfig::default(),
+            fps: DEFAULT_SAMPLE_FPS,
+            dirty: false,
+            guides: true,
+            landmarks: HashMap::new(),
+            layers: Default::default(),
+            tiles: Default::default(),
         }
     }
 }
 
-fn is_auto_face_mask(mask: &Mask) -> bool {
+pub(super) fn is_auto_face_mask(mask: &Mask) -> bool {
     mask.name.starts_with(FACE_MASK_PREFIX)
 }
 
@@ -116,36 +125,27 @@ pub fn wire(app: &App) {
             shell.studio.borrow().publish_face_mosaic(&app);
         });
     });
-    fm.on_set_block_size(|size| {
+    fm.on_adjust(|key, v| {
+        crate::host::Shell::with(|shell, app| {
+            shell.studio.borrow_mut().face_adjust(key.as_str(), v);
+            shell.studio.borrow().publish(&app, &shell.models);
+        });
+    });
+    fm.on_add(|id| {
+        crate::host::Shell::with(|shell, app| {
+            let mut studio = shell.studio.borrow_mut();
+            let jump = studio.inspector_jump;
+            studio.apply_face_tracked_effect(id.as_str());
+            studio.inspector_jump = jump;
+            studio.publish(&app, &shell.models);
+        });
+    });
+    fm.on_edit_layer(|index, op, value| {
         crate::host::Shell::with(|shell, app| {
             shell
                 .studio
                 .borrow_mut()
-                .face_mosaic_set_block_size(f64::from(size));
-            shell.studio.borrow().publish(&app, &shell.models);
-        });
-    });
-    fm.on_set_padding(|padding| {
-        crate::host::Shell::with(|shell, app| {
-            shell
-                .studio
-                .borrow_mut()
-                .face_mosaic_set_padding(f64::from(padding));
-            shell.studio.borrow().publish(&app, &shell.models);
-        });
-    });
-    fm.on_set_feather(|feather| {
-        crate::host::Shell::with(|shell, app| {
-            shell
-                .studio
-                .borrow_mut()
-                .face_mosaic_set_feather(f64::from(feather));
-            shell.studio.borrow().publish(&app, &shell.models);
-        });
-    });
-    fm.on_set_shape(|shape| {
-        crate::host::Shell::with(|shell, app| {
-            shell.studio.borrow_mut().face_mosaic_set_shape(shape);
+                .face_layer_edit(index, op.as_str(), value);
             shell.studio.borrow().publish(&app, &shell.models);
         });
     });
@@ -223,13 +223,26 @@ impl Studio {
             FaceSelectionMode::All => 0,
             FaceSelectionMode::LargestOnly => 1,
         });
-        fm.set_block_size(self.face_mosaic.block_size as f32);
-        fm.set_padding(self.face_mosaic.padding as f32);
-        fm.set_feather(self.face_mosaic.feather as f32);
-        fm.set_shape(match self.face_mosaic.shape {
-            MaskShape::Rectangle => 1,
-            _ => 0,
-        });
+        let state = &self.face_mosaic;
+        let region = self.active_region();
+        fm.set_padding(region.padding as f32);
+        fm.set_feather(region.feather as f32);
+        fm.set_width_scale(region.width as f32);
+        fm.set_height_scale(region.height as f32);
+        fm.set_angle(region.angle as f32);
+        fm.set_taper(region.taper as f32);
+        fm.set_shape(i32::from(region.rect));
+        fm.set_score(state.config.score_threshold);
+        fm.set_nms(state.config.nms_threshold);
+        fm.set_smooth(state.config.smooth_alpha);
+        fm.set_fps(state.fps as f32);
+        fm.set_dirty(state.dirty);
+        fm.set_guides(state.guides);
+        fm.set_video(
+            self.face_mosaic_target()
+                .is_some_and(|(_, _, c)| self.kind(c) == Kind::Video),
+        );
+        self.publish_layers(app);
     }
 
     /// Applies a face-tracked effect package (`track = "face"` in `effect.toml`)
@@ -260,18 +273,7 @@ impl Studio {
         let existing_effects = if existing_face_masks.is_empty() {
             None
         } else {
-            let face_mask_set: HashSet<MaskId> = existing_face_masks.iter().copied().collect();
-            Some(
-                clip.effects
-                    .iter()
-                    .filter_map(Entry::known)
-                    .filter(|e| {
-                        !(e.package == package_id
-                            && e.mask.is_some_and(|mid| face_mask_set.contains(&mid)))
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            )
+            Some(doc_view::chain_owned(&clip.effects))
         };
         if needs_select {
             self.selection = vec![clip_id];
@@ -285,11 +287,8 @@ impl Studio {
         for (idx, mask_id) in existing_face_masks.into_iter().enumerate() {
             let mut effect = Effect::new(placeholder_effect_id(900_001 + idx as u64), package_id);
             effect.mask = Some(mask_id);
-            if package_id == "concat.pixelate" {
-                effect.params.insert(
-                    "size".to_owned(),
-                    Animated::fixed(Some(self.face_mosaic.block_size.clamp(2.0, 64.0))),
-                );
+            if stack::bypassed(&effects, mask_id) {
+                effect.residual.set_face_value("faceBypass", 1.);
             }
             effects.push(effect);
         }
@@ -319,7 +318,13 @@ impl Studio {
     /// Starts background face detection and tracking for the selected clip,
     /// binding `concat.pixelate` to each detected face.
     pub fn face_mosaic_detect(&mut self) {
-        self.face_mosaic_detect_for("concat.pixelate");
+        let existing = self.face_mosaic_target().is_some_and(|(_, _, clip)| {
+            clip.masks
+                .iter()
+                .filter_map(Entry::known)
+                .any(is_auto_face_mask)
+        });
+        self.face_mosaic_detect_for(if existing { "" } else { "concat.pixelate" });
     }
 
     /// Starts background face detection and tracking for the selected clip and
@@ -358,23 +363,20 @@ impl Studio {
             still,
             source_start,
             source_duration,
-            sample_fps: DEFAULT_SAMPLE_FPS,
+            sample_fps: self.face_mosaic.fps,
+            native_rate: media.rate.map(|r| (r.num(), r.den())),
             crop,
             flip_h: clip.picture.flip_h,
             flip_v: clip.picture.flip_v,
             config: TrackConfig {
                 selection: self.face_mosaic.mode,
-                ..TrackConfig::default()
+                ..self.face_mosaic.config
             },
         };
 
         let clip_offset = clip.offset;
         let clip_len = clip.len;
-        let padding = self.face_mosaic.padding;
-        let feather = self.face_mosaic.feather;
-        let shape = self.face_mosaic.shape.clone();
-        let block_size = self.face_mosaic.block_size;
-
+        let region = self.active_region();
         self.face_mosaic.busy = true;
         self.face_mosaic.fetching = false;
         self.face_mosaic.progress = 0.0;
@@ -409,10 +411,7 @@ impl Studio {
                     clip_len,
                     source_start,
                     speed,
-                    padding,
-                    feather,
-                    shape,
-                    block_size,
+                    region,
                     result,
                 )
             },
@@ -428,10 +427,7 @@ impl Studio {
                 clip_len,
                 source_start,
                 speed,
-                padding,
-                feather,
-                shape,
-                block_size,
+                region,
                 result,
             )| {
                 studio.face_mosaic.busy = false;
@@ -447,10 +443,7 @@ impl Studio {
                         clip_len,
                         source_start,
                         speed,
-                        padding,
-                        feather,
-                        shape,
-                        block_size,
+                        region,
                         done,
                     ),
                     Err(Halt::Cancelled) => {
@@ -474,10 +467,7 @@ impl Studio {
         clip_len: TickLen,
         source_start_secs: f64,
         speed: f64,
-        padding: f64,
-        feather: f64,
-        shape: MaskShape,
-        block_size: f64,
+        region: Region,
         result: FaceMosaicResult,
     ) {
         if result.tracks.is_empty() {
@@ -491,9 +481,9 @@ impl Studio {
         let geom = ClipMaskGeometry {
             picture_width: f64::from(result.picture_size.0.max(1)),
             picture_height: f64::from(result.picture_size.1.max(1)),
-            padding,
-            feather,
-            shape,
+            padding: Region::default().padding,
+            feather: region.feather,
+            shape: region.shape(),
             still,
             clip_offset,
             clip_len,
@@ -531,17 +521,37 @@ impl Studio {
         // remaps `effect.mask` links atomically in a single undo step.
         let new_masks = build_face_masks(&result.tracks, &geom, 900_001);
         let count = new_masks.len();
-        for (idx, mask) in new_masks.into_iter().enumerate() {
-            let mut effect = Effect::new(placeholder_effect_id(900_001 + idx as u64), package_id);
-            effect.mask = Some(mask.id);
-            if package_id == "concat.pixelate" {
-                effect.params.insert(
-                    "size".to_owned(),
-                    Animated::fixed(Some(block_size.clamp(2.0, 64.0))),
-                );
+        let old_masks: Vec<_> = clip
+            .masks
+            .iter()
+            .filter_map(Entry::known)
+            .filter(|m| is_auto_face_mask(m))
+            .collect();
+        for (idx, mut mask) in new_masks.into_iter().enumerate() {
+            region.apply(&mut mask);
+            if package_id.is_empty() {
+                // Preserve the edited stack on a rescan. New tracks inherit
+                // the first face's effects, never an unrelated clip effect.
+                if let Some(old) = old_masks.get(idx).or_else(|| old_masks.first()) {
+                    for e in clip
+                        .effects
+                        .iter()
+                        .filter_map(Entry::known)
+                        .filter(|e| e.mask == Some(old.id))
+                    {
+                        let mut copy = e.clone();
+                        copy.id = placeholder_effect_id(900_001 + effects.len() as u64);
+                        copy.mask = Some(mask.id);
+                        effects.push(copy);
+                    }
+                }
+            } else {
+                let mut effect =
+                    Effect::new(placeholder_effect_id(900_001 + idx as u64), package_id);
+                effect.mask = Some(mask.id);
+                effects.push(effect);
             }
             masks.push(mask);
-            effects.push(effect);
         }
 
         self.apply(Command::UpdateClip {
@@ -553,16 +563,29 @@ impl Studio {
             },
         });
         self.request_preview();
-        if package_id != "concat.pixelate" {
-            self.inspector_jump = (self.inspector_jump.0 + 1, "Effects", "Effects");
+        self.face_mosaic.dirty = false;
+        let ids: Vec<_> = self
+            .clip(clip_id)
+            .into_iter()
+            .flat_map(|c| c.masks.iter())
+            .filter_map(Entry::known)
+            .filter(|m| is_auto_face_mask(m))
+            .map(|m| m.id)
+            .collect();
+        if self.selection.iter().any(|s| s == clip_id) {
+            self.mask_focus = ids.first().map(ToString::to_string);
         }
-        let label = concat_effects::Catalogue::builtin()
-            .get(package_id)
-            .map(|pkg| pkg.manifest.effect.name.clone())
-            .unwrap_or_else(|| package_id.to_owned());
+        self.face_mosaic
+            .landmarks
+            .retain(|id, _| !old_face_mask_ids.contains(id));
+        for (id, track) in ids.into_iter().zip(result.tracks) {
+            self.face_mosaic
+                .landmarks
+                .insert(id, (clip_offset, source_start_secs, speed, track));
+        }
         self.notify(
             &format!(
-                "Applied {label} to {count} {}",
+                "Tracked {count} {}. Drag a face to adjust its position.",
                 if count == 1 { "face" } else { "faces" }
             ),
             false,
@@ -617,6 +640,7 @@ impl Studio {
 
     /// Sets face selection mode (`0` = All faces, `1` = Largest face only).
     pub fn face_mosaic_set_mode(&mut self, mode: i32) {
+        self.face_mosaic.dirty = true;
         self.face_mosaic.mode = if mode == 1 {
             FaceSelectionMode::LargestOnly
         } else {
@@ -624,137 +648,72 @@ impl Studio {
         };
     }
 
-    /// Updates mosaic block size (`2..=64` px) live on existing auto-face effects.
-    pub fn face_mosaic_set_block_size(&mut self, size: f64) {
-        let size = size.clamp(2.0, 64.0).round();
-        self.face_mosaic.block_size = size;
-        let Some((_, item_id, clip)) = self.face_mosaic_target() else {
-            return;
-        };
-        let face_mask_ids: HashSet<MaskId> = clip
-            .masks
-            .iter()
-            .filter_map(Entry::known)
-            .filter(|m| is_auto_face_mask(m))
-            .map(|m| m.id)
-            .collect();
-        if face_mask_ids.is_empty() {
-            return;
-        }
-        let mut effects: Vec<Effect> = clip
-            .effects
-            .iter()
-            .filter_map(Entry::known)
-            .cloned()
-            .collect();
-        let mut changed = false;
-        for effect in &mut effects {
-            if effect.package == "concat.pixelate"
-                && effect.mask.is_some_and(|mid| face_mask_ids.contains(&mid))
-            {
-                effect
-                    .params
-                    .insert("size".to_owned(), Animated::fixed(Some(size)));
-                changed = true;
-            }
-        }
-        if changed {
-            self.apply(Command::UpdateClip {
-                item: item_id,
-                patch: ItemPatch {
-                    effects: Some(effects),
-                    ..ItemPatch::default()
-                },
-            });
-            self.request_preview();
-        }
+    fn active_region(&self) -> Region {
+        self.face_mosaic_target()
+            .and_then(|(_, _, clip)| {
+                clip.masks
+                    .iter()
+                    .filter_map(Entry::known)
+                    .find(|m| is_auto_face_mask(m))
+            })
+            .map(Region::from_mask)
+            .unwrap_or(self.face_mosaic.region)
     }
 
-    /// Updates padding (`0..=0.6`) live by rescaling existing auto-face mask sizes.
-    pub fn face_mosaic_set_padding(&mut self, padding: f64) {
-        let old = self.face_mosaic.padding.clamp(0.0, 0.6);
-        let new = padding.clamp(0.0, 0.6);
-        self.face_mosaic.padding = new;
-        let ratio = (1.0 + new) / (1.0 + old).max(1e-4);
-        if (ratio - 1.0).abs() < 1e-6 {
+    fn face_adjust(&mut self, key: &str, v: f32) {
+        if !v.is_finite() {
             return;
         }
-        self.edit_auto_face_masks(|mask| {
-            if let MaskSource::Shape { width, height, .. } = &mut mask.source {
-                scale_animated(width, ratio);
-                scale_animated(height, ratio);
+        let f = &mut self.face_mosaic;
+        match key {
+            "score" => f.config.score_threshold = v.clamp(0., 0.95),
+            "nms" => f.config.nms_threshold = v.clamp(0., 0.9),
+            "smooth" => f.config.smooth_alpha = v.clamp(0.05, 1.),
+            "fps" => f.fps = v.clamp(0., 60.).round() as u32,
+            "defaults" => {
+                f.config = TrackConfig::default();
+                f.fps = DEFAULT_SAMPLE_FPS;
+                f.mode = FaceSelectionMode::All;
             }
-        });
-    }
-
-    /// Updates mask edge feather (`0..=0.5`) live on existing auto-face masks.
-    pub fn face_mosaic_set_feather(&mut self, feather: f64) {
-        let feather = feather.clamp(0.0, 0.5);
-        self.face_mosaic.feather = feather;
-        self.edit_auto_face_masks(|mask| {
-            mask.feather = Animated::fixed(feather);
-        });
-    }
-
-    /// Updates mask shape (`0` = Ellipse / Circle, `1` = Rounded Rectangle) live.
-    pub fn face_mosaic_set_shape(&mut self, shape: i32) {
-        let next = if shape == 1 {
-            MaskShape::Rectangle
-        } else {
-            MaskShape::Circle
-        };
-        let roundness = if next == MaskShape::Rectangle {
-            0.18
-        } else {
-            0.0
-        };
-        self.face_mosaic.shape = next.clone();
-        self.edit_auto_face_masks(|mask| {
-            if let MaskSource::Shape {
-                shape: s,
-                roundness: r,
-                ..
-            } = &mut mask.source
-            {
-                *s = next.clone();
-                *r = Animated::fixed(roundness);
+            "guides" => {
+                f.guides = !f.guides;
+                return;
             }
-        });
-    }
-
-    fn edit_auto_face_masks(&mut self, mut edit: impl FnMut(&mut Mask)) {
-        let Some((_, item_id, clip)) = self.face_mosaic_target() else {
-            return;
-        };
-        let mut masks: Vec<Mask> = clip
-            .masks
-            .iter()
-            .filter_map(Entry::known)
-            .cloned()
-            .collect();
-        let mut changed = false;
-        for mask in &mut masks {
-            if is_auto_face_mask(mask) {
-                edit(mask);
-                changed = true;
+            _ => {
+                self.flush_commit();
+                let mut region = self.active_region();
+                region.adjust(key, f64::from(v));
+                let Some((_, item, clip)) = self.face_mosaic_target() else {
+                    return;
+                };
+                let mut masks = doc_view::masks_owned(&clip.masks);
+                let mut changed = false;
+                for mask in masks.iter_mut().filter(|m| is_auto_face_mask(m)) {
+                    if key == "position" {
+                        region::reset_position(mask);
+                    } else {
+                        region.apply(mask);
+                    }
+                    changed = true;
+                }
+                if changed {
+                    self.apply_within(
+                        &format!("face:{item}:{key}"),
+                        Command::UpdateClip {
+                            item,
+                            patch: ItemPatch {
+                                masks: Some(masks),
+                                ..Default::default()
+                            },
+                        },
+                    );
+                    self.request_preview();
+                } else {
+                    self.face_mosaic.region = region;
+                }
+                return;
             }
         }
-        if changed {
-            self.apply(Command::UpdateClip {
-                item: item_id,
-                patch: ItemPatch {
-                    masks: Some(masks),
-                    ..ItemPatch::default()
-                },
-            });
-            self.request_preview();
-        }
-    }
-}
-
-fn scale_animated(channel: &mut Animated<f64>, factor: f64) {
-    channel.value = (channel.value * factor).clamp(0.01, 4.0);
-    for key in &mut channel.keys {
-        key.value = (key.value * factor).clamp(0.01, 4.0);
+        f.dirty = true;
     }
 }

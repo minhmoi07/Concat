@@ -1,0 +1,24 @@
+format = 2
+
+[effect]
+id = "concat.face-black-box"
+name = "Black Box"
+kind = "effect"
+track = "face"
+category = "Face"
+intensity = "amount"
+description = "Darken tracked faces inside the selected shape."
+
+[[param]]
+key = "amount"
+label = "Darkness"
+min = 0
+max = 100
+default = 100
+step = 1
+unit = "%"
+animate = true
+
+[wgsl]
+entry = "effect.wgsl"
+space = "display"

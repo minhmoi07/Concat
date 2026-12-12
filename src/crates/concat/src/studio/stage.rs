@@ -188,6 +188,33 @@ impl Studio {
                     && self.selection.len() == 1
                     && let Some(frame) = self.mask_frame(clip)
                 {
+                    if let Some(mask) = self
+                        .current_mask(clip)
+                        .filter(|m| face_mosaic::is_auto_face_mask(m))
+                    {
+                        let at = at_playhead(clip, self.playhead);
+                        if !self.face_mosaic.guides
+                            || doc_view::mask_value_at(
+                                mask,
+                                concat_doc::commands::MaskNumber::Opacity,
+                                at,
+                            ) <= 0.
+                        {
+                            return item;
+                        }
+                        if let Some((offset, start, speed, track)) =
+                            self.face_mosaic.landmarks.get(&mask.id)
+                        {
+                            let t = start + (doc_view::secs(at) - doc_view::secs(*offset)) * speed;
+                            let i = track
+                                .samples
+                                .partition_point(|s| s.time_secs <= t)
+                                .saturating_sub(1);
+                            if let Some(sample) = track.samples.get(i) {
+                                item.face_points = frame.landmarks(&sample.landmarks).into();
+                            }
+                        }
+                    }
                     let grips = frame.grips().map(|grip| frame.fraction(grip));
                     item.mask = concat_core::mask::MaskShape::ALL
                         .iter()
@@ -213,8 +240,12 @@ impl Studio {
         if !self.kind(clip).is_visual() {
             return None;
         }
+        self.frame_for_mask(clip, self.current_mask(clip)?)
+    }
+
+    fn frame_for_mask(&self, clip: &Item, mask: &model::Mask) -> Option<MaskFrame> {
         let at = at_playhead(clip, self.playhead);
-        let mask = masking::MaskAt::of(self.current_mask(clip)?, at)?;
+        let mask = masking::MaskAt::of(mask, at)?;
         Some(MaskFrame::new(
             mask,
             &self.footprint(clip),
@@ -287,6 +318,36 @@ impl Studio {
         if !self.selection.iter().any(|held| held == &id) {
             self.gesture = Gesture::None;
             return;
+        }
+        if !additive
+            && self.selection.len() == 1
+            && let Some(clip) = self.clip(&id)
+        {
+            let (w, h) = self.output_size();
+            let point = (x * f64::from(w), y * f64::from(h));
+            let at = at_playhead(clip, self.playhead);
+            let hit = clip
+                .masks
+                .iter()
+                .rev()
+                .filter_map(model::Entry::known)
+                .find(|mask| {
+                    face_mosaic::is_auto_face_mask(mask)
+                        && doc_view::mask_value_at(
+                            mask,
+                            concat_doc::commands::MaskNumber::Opacity,
+                            at,
+                        ) > 0.
+                        && self
+                            .frame_for_mask(clip, mask)
+                            .is_some_and(|f| f.contains_face(point))
+                })
+                .map(|m| m.id.to_string());
+            if let Some(mask) = hit {
+                self.mask_focus = Some(mask);
+                self.stage_grip_pressed(&id, MaskGrip::FIRST, x as f32, y as f32);
+                return;
+            }
         }
         let playhead = self.playhead;
         let origins: Vec<StageOrigin> = self
@@ -731,6 +792,13 @@ impl Studio {
                     else {
                         return;
                     };
+                    if matches!(grip, MaskGrip::Move) && face_mosaic::is_auto_face_mask(mask) {
+                        // The echo already includes earlier pointer events.
+                        if let Some(shown) = masking::MaskAt::of(mask, at) {
+                            face_mosaic::move_face(mask, next.x - shown.x, next.y - shown.y);
+                        }
+                        return;
+                    }
                     // Only the numbers the grip moves: a keyed one the drag
                     // left alone must not gain a key here.
                     for ((number, value), (_, was)) in

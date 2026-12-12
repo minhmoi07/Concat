@@ -1767,6 +1767,8 @@ export component VideoPanel inherits VerticalLayout {
     // What fills the frame where this picture does not reach: the
     // timeline's background, or one of the clip's own. Only on the lowest
     // picture lane, which is where a background is drawn.
+    if root.selected.kind == ClipKind.video || root.selected.kind == ClipKind.image: FaceMosaicSection { }
+
     if Backdrop.clip-has: Section {
         canvas := SectionHeader {
             title: I18n.t("phone.canvas");
@@ -2409,8 +2411,6 @@ export component VideoPanel inherits VerticalLayout {
             }
         }
     }
-
-    if root.selected.kind == ClipKind.video || root.selected.kind == ClipKind.image: FaceMosaicSection { }
 
     // What is cut off the source before it is fitted. Fractions of the
     // source's own edges, so a crop survives a change of output size.
