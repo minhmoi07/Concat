@@ -1,0 +1,32 @@
+[package]
+name = "add-effect-test"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Standalone test harness for Concat's Auto Face Mosaic (YuNet + tracking + pixelate), extracted from Concat (AGPL-3.0-or-later)."
+
+# Deliberately tiny dependency set (vs. Concat's whole workspace):
+# - ort: ONNX Runtime for YuNet, pinned to the same 2.0.0-rc.13 Concat uses.
+# - image: still-image decode/encode.
+# Video goes through an external ffmpeg binary (see src/video.rs).
+[dependencies]
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "download-binaries", "copy-dylibs", "tls-native"] }
+# Same minimal feature set style as Concat (jpeg+png), plus webp/bmp for
+# test inputs. (image's default features pull in e.g. OpenEXR.)
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp", "bmp"] }
+# GUI window (only used when the binary is launched with no arguments or
+# `--gui`; the CLI path stays available). eframe 0.29 = egui 0.29 API.
+eframe = "0.29"
+# Native file picker for the GUI (text path entry remains as fallback).
+rfd = "0.15"
+# Custom WGSL effect packages (Concat format 2): parse effect.toml, run
+# the package shader on the GPU. wgpu 30 matches Concat's version.
+wgpu = "30"
+pollster = "0.4"
+toml = "0.8"
+
+# This machine's disk is tight; the test harness does not need debuginfo
+# or incremental artifacts (they were several hundred MB of target/).
+[profile.dev]
+debug = false
+incremental = false

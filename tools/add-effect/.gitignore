@@ -1,0 +1,5 @@
+/target
+/output/
+# Downloaded static ffmpeg build (see README.md); re-fetchable, ~80 MB
+/tools/
+test-inputs/

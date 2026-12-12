@@ -6,6 +6,7 @@ name: Build Linux (Fast)
 # Arch/RPM packages, Intel SDE emulation, ISA scan, and container smoke tests.
 on:
   push:
+    paths: ["src/**", "assets/**", "scripts/**", "models/**"]
     branches:
       - feat/auto-face-mosaic
   workflow_dispatch:

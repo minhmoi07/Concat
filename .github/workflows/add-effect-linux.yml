@@ -1,0 +1,57 @@
+name: Add Effect (Linux x86_64)
+on:
+  push:
+    branches: [feat/auto-face-mosaic]
+    paths: ["tools/add-effect/**", ".github/workflows/add-effect-linux.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: add-effect-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-package:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: "1.95.0"
+      - name: Set up ONNX Runtime
+        run: |
+          scripts/ci/onnxruntime.sh linux-x64
+          lib="$PWD/onnxruntime-linux-x64-1.28.0/lib"
+          ln -sf libonnxruntime.so.1.28.0 "$lib/libonnxruntime.so"
+          echo "ORT_LIB_LOCATION=$lib" >> "$GITHUB_ENV"
+          echo "ORT_PREFER_DYNAMIC_LINK=1" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$lib" >> "$GITHUB_ENV"
+          echo 'RUSTFLAGS=-C link-arg=-Wl,-rpath,$ORIGIN/lib' >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: tools/add-effect
+          key: add-effect-linux-x64
+      - name: Test and build the standalone tool
+        working-directory: tools/add-effect
+        run: |
+          cargo test --locked
+          cargo build --locked
+      - name: Package
+        run: |
+          mkdir -p app/{lib,models}
+          cp tools/add-effect/target/debug/add-effect-test tools/add-effect/README.md LICENSE app/
+          cp -a "$ORT_LIB_LOCATION"/libonnxruntime.so* app/lib/
+          strip app/add-effect-test
+          model=app/models/face-detection-yunet-2023mar.onnx
+          base=https://media.githubusercontent.com/media/opencv/opencv_zoo/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet
+          curl --retry 3 -fsSL "$base/face_detection_yunet_2023mar.onnx" -o "$model"
+          echo "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4  $model" | sha256sum -c -
+          curl --retry 3 -fsSL "https://raw.githubusercontent.com/opencv/opencv_zoo/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet/LICENSE" -o app/models/LICENSE
+          env -u LD_LIBRARY_PATH app/add-effect-test --help
+          tar -czf Add-Effect-linux-x86_64.tar.gz -C app .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Add-Effect-linux-x86_64
+          path: Add-Effect-linux-x86_64.tar.gz
