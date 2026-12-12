@@ -476,9 +476,12 @@ component MaskItem inherits Rectangle {
 
     background: transparent;
 
+    // The path uses independent fractions of the frame's width and height.
+    // Fit both axes like the grips, including on portrait and wide canvases.
     if root.item.face-points != "": Path {
         width: root.width; height: root.height;
         viewbox-width: 1000; viewbox-height: 1000;
+        fit: fill;
         commands: root.item.face-points;
         stroke: #ff6058;
         stroke-width: 2px;
@@ -491,6 +494,7 @@ component MaskItem inherits Rectangle {
         height: root.height;
         viewbox-width: 1000;
         viewbox-height: 1000;
+        fit: fill;
         commands: root.item.mask-path;
         stroke: Theme.stage;
         stroke-width: 3px;
@@ -502,6 +506,7 @@ component MaskItem inherits Rectangle {
         height: root.height;
         viewbox-width: 1000;
         viewbox-height: 1000;
+        fit: fill;
         commands: root.item.mask-path;
         stroke: #ffffff;
         stroke-width: 1.25px;

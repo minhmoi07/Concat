@@ -275,7 +275,7 @@ impl MaskFrame {
     /// Hit-test the rotated mask body in output pixels.
     pub fn contains_face(&self, point: (f64, f64)) -> bool {
         let (x, y) = self.local(point);
-        let (w, h) = self.half();
+        let (_, h) = self.half();
         let x = x * self.jaw(y / h.max(1e-6));
         let u = self.mask.engine().uniform(1., 1., 0.);
         mask::distance(

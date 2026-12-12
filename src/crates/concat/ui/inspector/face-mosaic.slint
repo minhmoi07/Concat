@@ -141,12 +141,14 @@ component Layer inherits VerticalLayout {
     }
     if root.expanded: FacePercent {
         label: "Opacity";
+        rail: true;
         value: root.entry.mix;
         default-value: 1;
         changed(v) => { FaceMosaic.edit-layer(root.entry.index,"mix",v); }
     }
     if root.expanded && root.entry.size > 0: Param {
         label: root.entry.pixel ? "Pixel size" : "Blur radius";
+        rail: true;
         value: root.entry.size;
         minimum: root.entry.pixel ? 2 : 1; maximum: root.entry.pixel ? 256 : 50;
         default-value: root.entry.pixel ? 16 : 10;
@@ -219,7 +221,7 @@ export component FaceMosaicSection inherits Section {
                 Button { label: "Save preset"; block: true; clicked => { FaceMosaic.edit-layer(-1,"save",0); } }
                 Button { label: "Use preset"; block: true; clicked => { FaceMosaic.edit-layer(-1,"load",0); } }
             }
-            if FaceMosaic.face-count > 1: Note { text: "A preset copies face 1’s settings to all faces."; }
+            if FaceMosaic.face-count > 1: Note { text: "Save preset uses face 1. Use preset replaces the effects on all faces."; }
         }
         if root.tab == 1: VerticalLayout {
             spacing: Theme.gap;
@@ -233,6 +235,7 @@ export component FaceMosaicSection inherits Section {
             }
             FacePercent {
                 label: "Padding";
+                rail: true;
                 value <=> FaceMosaic.padding;
                 default-value: 0.18;
                 maximum: 1.5;
@@ -240,6 +243,7 @@ export component FaceMosaicSection inherits Section {
             }
             FacePercent {
                 label: "Width";
+                rail: true;
                 value <=> FaceMosaic.width-scale;
                 default-value: 1;
                 minimum: 0.5; maximum: 1.5;
@@ -247,6 +251,7 @@ export component FaceMosaicSection inherits Section {
             }
             FacePercent {
                 label: "Height";
+                rail: true;
                 value <=> FaceMosaic.height-scale;
                 default-value: 1;
                 minimum: 0.5; maximum: 1.5;
@@ -254,6 +259,7 @@ export component FaceMosaicSection inherits Section {
             }
             Param {
                 label: "Extra tilt";
+                rail: true;
                 value <=> FaceMosaic.angle;
                 default-value: 0;
                 minimum: -45; maximum: 45; fmt: ParamFormat.degrees; unit: "°";
@@ -261,6 +267,7 @@ export component FaceMosaicSection inherits Section {
             }
             FacePercent {
                 label: "Jaw taper";
+                rail: true;
                 value <=> FaceMosaic.taper;
                 default-value: 0;
                 maximum: 0.8;
@@ -268,6 +275,7 @@ export component FaceMosaicSection inherits Section {
             }
             FacePercent {
                 label: "Soft edge";
+                rail: true;
                 value <=> FaceMosaic.feather;
                 default-value: 0.04;
                 maximum: 0.5;
@@ -280,6 +288,7 @@ export component FaceMosaicSection inherits Section {
             Note { text: "Lower confidence to find more faces. Lower responsiveness for smoother motion."; }
             FacePercent {
                 label: "Min. confidence";
+                rail: true;
                 value <=> FaceMosaic.score;
                 default-value: 0.6;
                 maximum: 0.95;
@@ -287,6 +296,7 @@ export component FaceMosaicSection inherits Section {
             }
             FacePercent {
                 label: "Overlap (NMS)";
+                rail: true;
                 value <=> FaceMosaic.nms;
                 default-value: 0.3;
                 maximum: 0.9;
@@ -294,6 +304,7 @@ export component FaceMosaicSection inherits Section {
             }
             if FaceMosaic.video: FacePercent {
                 label: "Responsiveness";
+                rail: true;
                 value <=> FaceMosaic.smooth;
                 default-value: 0.45;
                 minimum: 0.05;
@@ -301,6 +312,7 @@ export component FaceMosaicSection inherits Section {
             }
             if FaceMosaic.video: Param {
                 label: "Scan rate";
+                rail: true;
                 value <=> FaceMosaic.fps;
                 default-value: 10;
                 minimum: 0; maximum: 60; fmt: ParamFormat.steps; unit: "fps";
